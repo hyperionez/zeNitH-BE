@@ -1,22 +1,18 @@
 # PROJECT_PLAN.md — Verifiable Crypto Portofolio Ledger (AI + Blockchain)
 
-Dokumen rencana teknis untuk Claude Code. Berisi keputusan arsitektur, alasan di baliknya,
+Dokumen rencana teknis proyek. Berisi keputusan arsitektur, alasan di baliknya,
 spesifikasi data dan hashing, desain AI/ML, kontrak, serta roadmap per fase.
 Versi 5, 12 Nov 2026. Menggantikan versi 4. Riwayat keputusan ada di bagian 2.
 
-Pasangan dokumen ini: `CLAUDE.md` (filosofi investasi dan cara kerja umum).
-Dokumen ini khusus untuk sisi teknologi. Dokumen ini tinggal di `zeNitH-BE/spec/PROJECT_PLAN.md` (bagian 3.1);
-setiap repo punya `CLAUDE.md` sendiri yang menunjuk ke sini.
+Dokumen ini khusus untuk sisi teknologi dan tinggal di `zeNitH-BE/spec/PROJECT_PLAN.md` (bagian 3.1);
+repo lain merujuk ke sini.
 
 ---
 
-## 0. Cara kerja yang diharapkan dari Claude Code
+## 0. Konvensi kerja
 
-- **Jangan pernah membuat commit sendiri.** Tidak boleh menjalankan `git commit`, `git add`, `git push`, `git tag`, `git merge`, `git rebase`, `git cherry-pick`, `git revert`, `git reset`, `git pull`, atau `gh pr merge`, dalam bentuk apa pun. Yang boleh hanya perintah baca (`git status`, `git diff`, `git log`, `git show`). Semua commit dibuat oleh saya. Saat saya meminta commit message, buat **commit plan terpartisi** sesuai bagian 16.2.
-- Kerjakan satu fase dalam satu waktu (lihat bagian 14). Jangan lompat fase.
-- Sebelum perubahan yang menyentuh lebih dari 2–3 file, tulis rencana singkat dulu dan minta persetujuan.
-- Saya sedang belajar Rust, ML, dan RL. Saat konsep baru muncul pertama kali (ownership, borrowing, `Result` dan `?`, trait, async/`tokio`, Merkle proof, tool calling, walk-forward validation, GRPO, dan seterusnya), jelaskan konsep dan alasannya dulu, baru kode.
-- Untuk logika ledger: tulis test dulu untuk invariant pembukuan, baru implementasi.
+- Satu fase dalam satu waktu (lihat bagian 14). Tidak lompat fase.
+- Untuk logika ledger: test untuk invariant pembukuan ditulis dulu, baru implementasi.
 - Uang dan kuantitas selalu `rust_decimal::Decimal` (Rust) atau `decimal.Decimal` (Python), tidak pernah float. Float (`f64`) hanya untuk statistik di atas deret return (Sharpe, VaR, volatilitas, beta), tidak pernah untuk saldo atau PnL.
 - Eksperimen ML wajib memakai pembagian data berbasis waktu (walk-forward). Tidak ada split acak, tidak ada normalisasi yang memakai data masa depan. Setiap run dicatat di `model_runs`.
 - Kode Rust harus lolos `cargo fmt` dan `cargo clippy -- -D warnings`.
@@ -24,8 +20,8 @@ setiap repo punya `CLAUDE.md` sendiri yang menunjuk ke sini.
 - Jangan pernah commit secret (API key exchange, API key LLM, private key wallet, password database). Lihat bagian 11.4.
 - **Informasi pribadi saya tidak boleh masuk repo mana pun**: total aset/kekayaan, saldo, modal disetor, nominal transaksi asli, dan agregat turunannya. Berlaku untuk kode, komentar, test, fixture, dokumen, notebook, dan commit message. Angka asli tinggal di folder `crypto_analyzer/` lama (di luar semua repo); dokumen ini merujuk ke `crypto_analyzer/KONTEKS_SESI_PORTOFOLIO.md`, tidak mengutip angkanya.
 - Jangan pernah menyentuh mainnet. Wallet anchoring adalah wallet testnet khusus.
-- Spesifikasi hashing (bagian 5) bersifat beku setelah fase yang memakainya selesai. Mengubahnya membuat anchor lama tidak bisa diverifikasi. Kalau perlu berubah, naikkan versi dan tanyakan saya dulu.
-- Tantang keputusan saya kalau menurutmu salah. Saya lebih suka pushback daripada persetujuan.
+- Spesifikasi hashing (bagian 5) bersifat beku setelah fase yang memakainya selesai. Mengubahnya membuat anchor lama tidak bisa diverifikasi. Kalau perlu berubah, naikkan versi.
+- Commit hanya dibuat manual oleh pemilik repo (bagian 16).
 
 ---
 
@@ -71,7 +67,7 @@ Identitas project: **verifiable, quant-grade crypto ledger**. Bukan "finance tra
 | Python tetap sebagai lab riset | Notebook, eksperimen, generator fixture, generator soal RLVR. |
 | Polyrepo di GitHub: 4 repo (`zeNitH-FE`, `zeNitH-BE`, `zeNitH-ML`, `zeNitH-CHAIN`) | Pilihan saya. Satu repo per area kerja. Spesifikasi lintas repo tinggal di `zeNitH-BE/spec/` karena core Rust adalah sumber kebenaran hashing (bagian 3.1). |
 | Arsitektur hexagonal (ports & adapters) + event sourcing | Logika uang murni dan bisa dites tanpa I/O; database, exchange, chain, dan LLM bisa diganti atau di-mock (bagian 3.2). |
-| Commit atomik dengan Conventional Commits, hanya dibuat oleh saya | Setiap perubahan kecil terlacak dan riwayat bisa di-bisect. Larangan commit untuk Claude Code ditegakkan lewat permission rules, bukan hanya instruksi (bagian 16). |
+| Commit atomik dengan Conventional Commits, hanya dibuat oleh saya | Setiap perubahan kecil terlacak dan riwayat bisa di-bisect (bagian 16). |
 
 ### 2.2 Dipertimbangkan dan ditolak (jangan diusulkan ulang tanpa alasan baru)
 
@@ -133,7 +129,7 @@ Di luar laptop:
 └── GPU cloud (Colab/Kaggle T4, opsional GPU sewaan) untuk eksperimen RLVR
 ```
 
-Opsional: MCP server read-only yang mengekspos tool ledger, supaya portofolio bisa ditanyai dari Claude Desktop atau Claude Code.
+Opsional: MCP server read-only yang mengekspos tool ledger, supaya portofolio bisa ditanyai dari klien MCP mana pun.
 
 ### 3.1 Topologi repo (4 repo di GitHub)
 
@@ -164,7 +160,7 @@ Aturan lintas repo:
   - Image ml-worker: tag eksplisit di compose, bukan `latest`.
   - Fixture oracle dihasilkan di ml, lalu saya salin lewat PR ke `zeNitH-BE/spec/fixtures/`.
 - **Matriks kompatibilitas** di `spec/` mencatat kombinasi versi fe, be, ml, chain yang sudah teruji bersama.
-- **Clone berdampingan** dalam satu folder induk, supaya path relatif di atas berlaku dan Claude Code bisa membaca `../zeNitH-BE/spec/` dari repo lain (tambahkan direktori itu ke akses Claude Code, misalnya lewat opsi `--add-dir`):
+- **Clone berdampingan** dalam satu folder induk, supaya path relatif di atas berlaku dan `../zeNitH-BE/spec/` bisa dibaca dari repo lain:
   ```
   portofolio/
     zeNitH-FE/
@@ -172,8 +168,8 @@ Aturan lintas repo:
     zeNitH-ML/
     zeNitH-CHAIN/
   ```
-- Catatan nama: di laptop saya folder lokal BE dan ML masih bernama `portofolio-be` dan `portofolio-ml` (dibuat sebelum repo GitHub diberi nama). Path relatif di `CLAUDE.md` tiap repo mengikuti nama folder lokal itu; dokumen ini memakai nama repo GitHub.
-- Setiap repo wajib punya: README, LICENSE, `CLAUDE.md` (bagian 16.4), `.claude/settings.json` (bagian 16.3), CI GitHub Actions sejak commit pertama, `.gitignore` yang mencakup `.env`.
+- Catatan nama: di laptop saya folder lokal BE dan ML masih bernama `portofolio-be` dan `portofolio-ml` (dibuat sebelum repo GitHub diberi nama). Dokumen ini memakai nama repo GitHub.
+- Setiap repo wajib punya: README, LICENSE, CI GitHub Actions sejak ada test, `.gitignore` yang mencakup `.env`.
 - Tidak ada data pribadi di repo mana pun. Fixture dari ledger asli disamarkan dulu.
 
 Struktur `zeNitH-BE`:
@@ -744,7 +740,7 @@ Evaluasi: kasus rekonsiliasi buatan dengan jawaban diketahui; LLM-as-judge untuk
 ### 8.1 Korpus
 
 - Tesis investasi per aset dan jurnal keputusan.
-- Filosofi investasi (isi `CLAUDE.md`).
+- Dokumen filosofi investasi pribadi.
 - Dokumen riset aset yang dipegang (tokenomics, jadwal unlock, whitepaper, dokumentasi Hyperliquid).
 - Temuan rekonsiliasi dan analisis AI sebelumnya (bertanggal).
 
@@ -1000,8 +996,8 @@ Tidak dijamin:
 Setiap fase harus bisa dipakai dan di-demo sendiri.
 
 **Fase 0 — Oracle Python**
-- Buat repo `zeNitH-BE` (mulai dari `spec/`: dokumen ini, ADR awal dari bagian 2, spesifikasi hashing) dan `zeNitH-ML`. Pasang `CLAUDE.md`, `.claude/settings.json`, dan CI di keduanya sejak commit pertama.
-- Pindahkan `crypto_analyzer` ke `zeNitH-ML`, pisahkan logika ledger dari notebook, perbaiki bug yang tercatat di `CLAUDE.md`.
+- Buat repo `zeNitH-BE` (mulai dari `spec/`: dokumen ini, ADR awal dari bagian 2, spesifikasi hashing) dan `zeNitH-ML`, dengan CI di keduanya.
+- Pindahkan `crypto_analyzer` ke `zeNitH-ML`, pisahkan logika ledger dari notebook, perbaiki bug yang sudah tercatat.
 - Test invariant: `Nilai = Cost basis + Unrealized PnL`, `Cost basis = Modal disetor + Realized PnL`, replay deterministik.
 - Hashing v1 (stream 0) di Python. Generator fixture dan test vector; hasilnya di-PR ke `zeNitH-BE/spec/`; `spec/VERSION` = 1.
 - Done: test Python hijau, fixture dan test vector tersedia.
@@ -1074,9 +1070,9 @@ Nominal untuk dua butir pertama ada di catatan pribadi `crypto_analyzer/KONTEKS_
 
 ### 16.1 Prinsip
 
-- **Hanya saya yang membuat commit.** Claude Code tidak pernah menjalankan perintah yang membuat, mengubah, atau mengirim commit, dan tidak pernah men-stage file. Claude Code hanya menyiapkan commit plan (16.2) untuk saya jalankan sendiri.
+- **Hanya saya yang membuat commit**, secara manual. Tidak ada alat otomatis yang men-stage, membuat, atau mengirim commit.
 - **Commit atomik**: satu commit = satu perubahan logis. Refactor terpisah dari perubahan perilaku; format/lint terpisah; bump dependensi terpisah; test ikut bersama kode yang dites; file hasil generate ikut bersama sumbernya.
-- **Setiap commit bisa di-build dan lolos test** (riwayat bisa di-`git bisect`). Urutan commit dalam plan disusun untuk menjamin ini.
+- **Setiap commit bisa di-build dan lolos test** (riwayat bisa di-`git bisect`). Urutan commit disusun untuk menjamin ini.
 - **Conventional Commits, dalam bahasa Inggris**: `type(scope): subject`, subject imperatif, maksimal 72 karakter, tanpa titik di akhir. Body menjelaskan *kenapa*, bukan *apa*. Footer untuk rujukan (`Refs: PROJECT_PLAN §5.1`, `Refs: ADR-0007`) dan `BREAKING CHANGE:` bila ada.
 - Type yang dipakai: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`, `style`.
 - Scope per repo:
@@ -1088,121 +1084,7 @@ Nominal untuk dua butir pertama ada di catatan pribadi `crypto_analyzer/KONTEKS_
 | `zeNitH-CHAIN` | `anchor`, `verify`, `deploy`, `vendor`, `deps` |
 | `zeNitH-ML` | `oracle`, `data`, `vol`, `var`, `regime`, `anomaly`, `cov`, `rag`, `worker`, `rlvr`, `exp`, `deps` |
 
-### 16.2 Format commit plan
-
-Dipicu saat saya meminta "commit message", "buatkan commit", atau sejenisnya. Claude Code:
-
-1. Menjalankan perintah baca saja: `git status`, `git diff`, `git diff --staged`.
-2. Mengelompokkan perubahan menjadi commit atomik dan mengurutkannya agar setiap commit lolos build dan test.
-3. Untuk setiap commit, menulis blok berikut. Bila satu file berisi perubahan untuk lebih dari satu commit, sebutkan hunk mana yang dipilih saat `git add -p`.
-4. Menandai file yang sebaiknya tidak di-commit (misalnya `.env`, file sementara, output build).
-5. Tidak menjalankan perintah apa pun dari plan.
-
-Contoh:
-
-```
-Commit 1/3
-  Stage:
-    git add crates/ledger-hash/src/merkle.rs
-    git add -p crates/ledger-hash/src/lib.rs      # pilih hunk: `pub mod merkle;` dan re-export
-  Cek sebelum commit:
-    cargo test -p ledger-hash
-  Message:
-    feat(hash): add positional Merkle proof with direction bitmask
-
-    Levels where a node is promoted produce no proof element, so the
-    bitmask indexes proof elements rather than tree levels. Bit i = 1
-    means sibling i is on the left.
-
-    Refs: PROJECT_PLAN §5.1
-
-Commit 2/3
-  ...
-```
-
-Saya yang menjalankan `git add` dan `git commit` (lewat editor atau `git commit -m "<subject>" -m "<body>"`).
-
-### 16.3 Penegakan lewat permission rules
-
-Instruksi di `CLAUDE.md` hanya memengaruhi apa yang dicoba Claude; yang menegakkan adalah permission rules Claude Code. Pasang aturan ini di **dua tempat**: `~/.claude/settings.json` (berlaku untuk semua repo di laptop) dan `.claude/settings.json` di setiap repo (ikut tersimpan bersama repo). Aturan deny selalu menang atas allow di level mana pun.
-
-```json
-{
-  "permissions": {
-    "deny": [
-      "Bash(git commit)",
-      "Bash(git commit *)",
-      "Bash(git * commit *)",
-      "Bash(git commit-tree *)",
-      "Bash(git add *)",
-      "Bash(git * add *)",
-      "Bash(git push)",
-      "Bash(git push *)",
-      "Bash(git * push *)",
-      "Bash(git tag *)",
-      "Bash(git merge *)",
-      "Bash(git rebase *)",
-      "Bash(git cherry-pick *)",
-      "Bash(git revert *)",
-      "Bash(git am *)",
-      "Bash(git pull)",
-      "Bash(git pull *)",
-      "Bash(git reset *)",
-      "Bash(git update-ref *)",
-      "Bash(gh pr merge *)",
-      "Bash(gh release *)"
-    ],
-    "ask": [
-      "Bash(git checkout *)",
-      "Bash(git switch *)",
-      "Bash(git restore *)",
-      "Bash(git stash *)",
-      "Bash(git clean *)"
-    ],
-    "allow": [
-      "Bash(git status)",
-      "Bash(git status *)",
-      "Bash(git diff)",
-      "Bash(git diff *)",
-      "Bash(git log *)",
-      "Bash(git show *)"
-    ],
-    "disableBypassPermissionsMode": "disable"
-  }
-}
-```
-
-Catatan:
-- Pola `git * commit *` dan `git * push *` menangkap bentuk seperti `git -C ../repo commit ...`. Efek sampingnya, perintah baca seperti `git log --grep commit` juga ikut tertolak; itu harga yang diterima.
-- `git add` ikut dilarang karena men-stage berarti menentukan isi commit.
-- `disableBypassPermissionsMode` mencegah sesi berjalan dalam mode yang melewati pemeriksaan izin.
-- Verifikasi dengan `/permissions` di Claude Code setelah memasang, dan uji sekali dengan meminta Claude Code melakukan commit: permintaan itu harus ditolak oleh tool, bukan hanya oleh "niat baik" model.
-
-### 16.4 Template `CLAUDE.md` per repo
-
-```markdown
-# <nama-repo>
-
-Bagian dari Verifiable Crypto Portofolio Ledger.
-Rencana lengkap: `../zeNitH-BE/spec/PROJECT_PLAN.md`.
-Sebelum bekerja, baca bagian yang relevan: §0, §3.2, <bagian khusus repo ini>.
-
-## Aturan git (wajib, tanpa pengecualian)
-- Jangan pernah menjalankan git commit, git add, git push, git tag, git merge,
-  git rebase, git cherry-pick, git revert, git reset, git pull, atau gh pr merge.
-  Semua commit dibuat oleh saya.
-- Yang boleh: git status, git diff, git log, git show.
-- Saat saya meminta commit message: buat commit plan terpartisi sesuai
-  PROJECT_PLAN.md §16.2, lalu berhenti. Jangan menjalankan perintah dari plan.
-
-## Repo ini
-- Peran: <satu kalimat>
-- Bergantung pada (versi dipin): <daftar>
-- Build / test / lint: <perintah>
-- Scope commit yang valid: <dari §16.1>
-```
-
-### 16.5 Branch, PR, dan tag
+### 16.2 Branch, PR, dan tag
 
 - Trunk-based: `main` dilindungi (wajib CI hijau), branch fitur berumur pendek, PR tetap dipakai walau bekerja sendiri supaya CI berjalan.
 - Merge dengan **rebase merge atau merge commit, bukan squash**, supaya partisi commit tetap utuh di `main`.
