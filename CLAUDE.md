@@ -1,6 +1,8 @@
-# portofolio-be
+# zeNitH-BE
 
 Bagian dari Verifiable Crypto Portofolio Ledger.
+Nama repo di GitHub: `zeNitH-BE` dan `zeNitH-ML`. Folder lokalnya masih
+`portofolio-be` dan `portofolio-ml`.
 Rencana lengkap: `spec/PROJECT_PLAN.md` (repo ini adalah rumahnya).
 Sebelum bekerja, baca bagian yang relevan: §0, §3.2, §4, §5, §14.
 
