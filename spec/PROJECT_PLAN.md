@@ -5,7 +5,7 @@ spesifikasi data dan hashing, desain AI/ML, kontrak, serta roadmap per fase.
 Versi 5, 12 Nov 2026. Menggantikan versi 4. Riwayat keputusan ada di bagian 2.
 
 Pasangan dokumen ini: `CLAUDE.md` (filosofi investasi dan cara kerja umum).
-Dokumen ini khusus untuk sisi teknologi. Dokumen ini tinggal di `portofolio-be/spec/PROJECT_PLAN.md` (bagian 3.1);
+Dokumen ini khusus untuk sisi teknologi. Dokumen ini tinggal di `zeNitH-BE/spec/PROJECT_PLAN.md` (bagian 3.1);
 setiap repo punya `CLAUDE.md` sendiri yang menunjuk ke sini.
 
 ---
@@ -69,7 +69,7 @@ Identitas project: **verifiable, quant-grade crypto ledger**. Bukan "finance tra
 | Kontrak v2: `verifyLeaf` on-chain, baca mapping (bukan scan log), snapshot harga dari precompile, `streamId` | Lihat bagian 6.3. |
 | Owner kontrak immutable (rotasi owner tidak diambil) | Lebih sederhana. Konsekuensi: kehilangan private key anchoring berarti deploy kontrak baru dan memulai stream dari awal. |
 | Python tetap sebagai lab riset | Notebook, eksperimen, generator fixture, generator soal RLVR. |
-| Polyrepo di GitHub: 4 repo (`portofolio-fe`, `portofolio-be`, `portofolio-ml`, `portofolio-chain`) | Pilihan saya. Satu repo per area kerja. Spesifikasi lintas repo tinggal di `portofolio-be/spec/` karena core Rust adalah sumber kebenaran hashing (bagian 3.1). |
+| Polyrepo di GitHub: 4 repo (`zeNitH-FE`, `zeNitH-BE`, `zeNitH-ML`, `zeNitH-CHAIN`) | Pilihan saya. Satu repo per area kerja. Spesifikasi lintas repo tinggal di `zeNitH-BE/spec/` karena core Rust adalah sumber kebenaran hashing (bagian 3.1). |
 | Arsitektur hexagonal (ports & adapters) + event sourcing | Logika uang murni dan bisa dites tanpa I/O; database, exchange, chain, dan LLM bisa diganti atau di-mock (bagian 3.2). |
 | Commit atomik dengan Conventional Commits, hanya dibuat oleh saya | Setiap perubahan kecil terlacak dan riwayat bisa di-bisect. Larangan commit untuk Claude Code ditegakkan lewat permission rules, bukan hanya instruksi (bagian 16). |
 
@@ -89,7 +89,7 @@ Identitas project: **verifiable, quant-grade crypto ledger**. Bukan "finance tra
 - **Data latih RLVR/SFT dari output model komersial.** Jejak penyelesaian dibuat generator kita sendiri secara deterministik.
 - **Monorepo.** Lebih mudah untuk perubahan lintas komponen, tapi saya memilih polyrepo. Biaya koordinasinya ditekan dengan spesifikasi yang dibekukan dan versi yang dipin.
 - **Microservices di runtime.** Polyrepo adalah organisasi kode, bukan pemecahan runtime. Runtime tetap satu aplikasi desktop + dua container.
-- **Satu repo per crate Rust.** Terlalu banyak versi yang harus diselaraskan; crate Rust dikelompokkan dalam satu workspace di `portofolio-be`.
+- **Satu repo per crate Rust.** Terlalu banyak versi yang harus diselaraskan; crate Rust dikelompokkan dalam satu workspace di `zeNitH-BE`.
 - **Polyrepo 6–7 repo (rencana versi 4).** Terlalu terpartisi untuk dikelola sendiri; diringkas menjadi 4 area: fe, be, ml, chain.
 - **Memisahkan fe dan be di batas IPC Tauri (fe = React murni, be = src-tauri).** Kontrak antar-repo menjadi tipe TypeScript ↔ Rust yang rawan drift. Dipilih batas di API crate Rust, yang diperiksa compiler.
 - **Squash merge.** Menggabungkan semua commit PR menjadi satu, sehingga partisi commit hilang. Pakai rebase merge atau merge commit.
@@ -112,7 +112,7 @@ Aplikasi Tauri (.exe, jalan lokal)
 ├── Frontend React + TypeScript (dashboard, chat asisten, approval proposals)
 │        │ invoke (IPC)
 │        ▼
-├── Backend Rust (src-tauri, di portofolio-fe) — composition root; memakai crate dari portofolio-be:
+├── Backend Rust (src-tauri, di zeNitH-FE) — composition root; memakai crate dari zeNitH-BE:
 │   ├── domain     ledger-core, ledger-hash, analytics (murni, tanpa I/O)
 │   ├── aplikasi   ledger-app: use case (catat event, rekonsiliasi, anchor, asisten AI,
 │   │              RAG, backup) + port (trait) yang dibutuhkannya
@@ -139,46 +139,47 @@ Opsional: MCP server read-only yang mengekspos tool ledger, supaya portofolio bi
 
 | Repo | Isi | Toolchain | Artefak rilis | Bergantung pada |
 |---|---|---|---|---|
-| `portofolio-fe` | Aplikasi Tauri: React (`apps/desktop/src`) + `src-tauri` tipis sebagai composition root; halaman verifikasi statis (`apps/verify-web`) | TypeScript, Rust (tipis) | installer Windows di GitHub Release; verify-web ke GitHub Pages | crate `portofolio-be` (tag), spec dan ABI (vendored) |
-| `portofolio-be` | Workspace Rust: domain, aplikasi, adapter (3.2); binary `ledger-mcp` (opsional); `infra/` (compose, `.env.example`, panduan `.wslconfig`); `spec/` (dokumen ini, ADR, spesifikasi hashing, test vector, fixture, JSON schema paket bukti, kontrak API ml-worker, matriks kompatibilitas) | Rust | tag SemVer; release asset `test-vectors.json`, `fixtures.tar.gz`, `SHA256SUMS` | image `portofolio-ml` (tag), ABI (vendored) |
-| `portofolio-ml` | Oracle Python, ml-worker (image), model, `rlvr/`, `experiments/`, notebook, `crypto_analyzer` lama | Python (uv) | image bertag di GHCR | spec (vendored) |
-| `portofolio-chain` | `LedgerAnchor.sol`, test Foundry, script deploy, `deployments/<chainId>.json` | Solidity, Foundry | tag + ABI JSON di GitHub Release | spec (vendored) |
+| `zeNitH-FE` | Aplikasi Tauri: React (`apps/desktop/src`) + `src-tauri` tipis sebagai composition root; halaman verifikasi statis (`apps/verify-web`) | TypeScript, Rust (tipis) | installer Windows di GitHub Release; verify-web ke GitHub Pages | crate `zeNitH-BE` (tag), spec dan ABI (vendored) |
+| `zeNitH-BE` | Workspace Rust: domain, aplikasi, adapter (3.2); binary `ledger-mcp` (opsional); `infra/` (compose, `.env.example`, panduan `.wslconfig`); `spec/` (dokumen ini, ADR, spesifikasi hashing, test vector, fixture, JSON schema paket bukti, kontrak API ml-worker, matriks kompatibilitas) | Rust | tag SemVer; release asset `test-vectors.json`, `fixtures.tar.gz`, `SHA256SUMS` | image `zeNitH-ML` (tag), ABI (vendored) |
+| `zeNitH-ML` | Oracle Python, ml-worker (image), model, `rlvr/`, `experiments/`, notebook, `crypto_analyzer` lama | Python (uv) | image bertag di GHCR | spec (vendored) |
+| `zeNitH-CHAIN` | `LedgerAnchor.sol`, test Foundry, script deploy, `deployments/<chainId>.json` | Solidity, Foundry | tag + ABI JSON di GitHub Release | spec (vendored) |
 
-Kenapa `src-tauri` ada di `portofolio-fe`, bukan di be: struktur standar Tauri memang frontend + `src-tauri` dalam satu project, dan dengan begitu batas antar-repo fe ↔ be adalah API crate Rust (`ledger-app`), yang diperiksa compiler. Tipe TypeScript untuk command di-generate di dalam repo fe yang sama, jadi tidak ada drift lintas repo. `src-tauri` hanya merakit adapter ke use case dan mendaftarkan command; semua logika ada di be.
+Kenapa `src-tauri` ada di `zeNitH-FE`, bukan di be: struktur standar Tauri memang frontend + `src-tauri` dalam satu project, dan dengan begitu batas antar-repo fe ↔ be adalah API crate Rust (`ledger-app`), yang diperiksa compiler. Tipe TypeScript untuk command di-generate di dalam repo fe yang sama, jadi tidak ada drift lintas repo. `src-tauri` hanya merakit adapter ke use case dan mendaftarkan command; semua logika ada di be.
 
 Aturan lintas repo:
 
-- **`portofolio-be/spec/` adalah satu-satunya sumber kontrak antar-repo.** Perubahan yang menyentuh lebih dari satu repo dimulai dari PR ke spec di be, lalu tag be, lalu repo lain menyinkronkan versi itu.
+- **`zeNitH-BE/spec/` adalah satu-satunya sumber kontrak antar-repo.** Perubahan yang menyentuh lebih dari satu repo dimulai dari PR ke spec di be, lalu tag be, lalu repo lain menyinkronkan versi itu.
 - **Semua dependensi lintas repo dipin**, tidak pernah mengikuti `main`:
   - Rust (fe → be): git dependency dengan `tag`.
     ```toml
-    ledger-app = { git = "https://github.com/<user>/portofolio-be", tag = "v0.4.0" }
+    ledger-app = { git = "https://github.com/<user>/zeNitH-BE", tag = "v0.4.0" }
     ```
     Untuk pengembangan lokal lintas repo, override sementara lewat `.cargo/config.toml` yang tidak di-commit:
     ```toml
-    [patch."https://github.com/<user>/portofolio-be"]
-    ledger-app = { path = "../portofolio-be/crates/ledger-app" }
+    [patch."https://github.com/<user>/zeNitH-BE"]
+    ledger-app = { path = "../zeNitH-BE/crates/ledger-app" }
     ```
   - Spec (test vector, fixture, schema) di fe, ml, chain: `scripts/sync-spec.sh <tag-be>` mengunduh release asset be, memverifikasi `SHA256SUMS`, dan menulis ke `vendor/spec/` beserta file `VERSION`. Hasilnya saya commit sendiri.
   - ABI kontrak di be dan fe: `scripts/sync-abi.sh <tag-chain>` dengan cara yang sama, ke `vendor/abi/`.
   - Image ml-worker: tag eksplisit di compose, bukan `latest`.
-  - Fixture oracle dihasilkan di ml, lalu saya salin lewat PR ke `portofolio-be/spec/fixtures/`.
+  - Fixture oracle dihasilkan di ml, lalu saya salin lewat PR ke `zeNitH-BE/spec/fixtures/`.
 - **Matriks kompatibilitas** di `spec/` mencatat kombinasi versi fe, be, ml, chain yang sudah teruji bersama.
-- **Clone berdampingan** dalam satu folder induk, supaya path relatif di atas berlaku dan Claude Code bisa membaca `../portofolio-be/spec/` dari repo lain (tambahkan direktori itu ke akses Claude Code, misalnya lewat opsi `--add-dir`):
+- **Clone berdampingan** dalam satu folder induk, supaya path relatif di atas berlaku dan Claude Code bisa membaca `../zeNitH-BE/spec/` dari repo lain (tambahkan direktori itu ke akses Claude Code, misalnya lewat opsi `--add-dir`):
   ```
   portofolio/
-    portofolio-fe/
-    portofolio-be/
-    portofolio-ml/
-    portofolio-chain/
+    zeNitH-FE/
+    zeNitH-BE/
+    zeNitH-ML/
+    zeNitH-CHAIN/
   ```
+- Catatan nama: di laptop saya folder lokal BE dan ML masih bernama `portofolio-be` dan `portofolio-ml` (dibuat sebelum repo GitHub diberi nama). Path relatif di `CLAUDE.md` tiap repo mengikuti nama folder lokal itu; dokumen ini memakai nama repo GitHub.
 - Setiap repo wajib punya: README, LICENSE, `CLAUDE.md` (bagian 16.4), `.claude/settings.json` (bagian 16.3), CI GitHub Actions sejak commit pertama, `.gitignore` yang mencakup `.env`.
 - Tidak ada data pribadi di repo mana pun. Fixture dari ledger asli disamarkan dulu.
 
-Struktur `portofolio-be`:
+Struktur `zeNitH-BE`:
 
 ```
-portofolio-be/
+zeNitH-BE/
   Cargo.toml                 # workspace
   crates/
     ledger-core/             # domain: event, replay, average cost, reversal
@@ -195,13 +196,13 @@ portofolio-be/
     ledger-mcp/              # opsional
   infra/                     # compose.yaml, .env.example, panduan .wslconfig
   spec/                      # PROJECT_PLAN.md, adr/, hashing.md, test-vectors/, fixtures/, schemas/, mlworker-api.md, compat.md, VERSION
-  vendor/abi/                # ABI dari portofolio-chain
+  vendor/abi/                # ABI dari zeNitH-CHAIN
 ```
 
-Struktur `portofolio-fe`:
+Struktur `zeNitH-FE`:
 
 ```
-portofolio-fe/
+zeNitH-FE/
   apps/
     desktop/
       src/                   # React, folder per fitur
@@ -229,7 +230,7 @@ domain (ledger-core, ledger-hash, analytics: fungsi murni)
 - Domain tidak tahu database, jaringan, waktu, atau angka acak. Tidak ada `async` di domain.
 - Port (trait) didefinisikan di `ledger-app`, di sisi yang membutuhkannya: `LedgerStore`, `StreamStore` (forecast, eksperimen), `PriceSource`, `ExchangeSource`, `ChainAnchor`, `LlmClient`, `Embedder`, `Reranker`, `SecretStore`, `BackupTarget`, `Clock`, `SaltSource`.
 - Use case di `ledger-app`: `RecordEvent`, `ReverseEvent`, `GetSummary`, `GetRiskReport`, `Reconcile`, `ApproveProposal`, `RunAnchorCycle(stream)`, `VerifyRecord`, `AskAssistant` (router, cache, tool loop), `IngestDocument`, `SearchKnowledge`, `RunBackup`, `RestoreAndVerify`.
-- Composition root (tempat adapter dirakit ke use case) hanya di `portofolio-fe/apps/desktop/src-tauri` dan binary `ledger-mcp` di be. Tauri command adalah adapter penggerak yang tipis: validasi input, panggil use case, kembalikan DTO.
+- Composition root (tempat adapter dirakit ke use case) hanya di `zeNitH-FE/apps/desktop/src-tauri` dan binary `ledger-mcp` di be. Tauri command adalah adapter penggerak yang tipis: validasi input, panggil use case, kembalikan DTO.
 
 **Event sourcing + CQRS ringan.** Sisi tulis hanya menambah event lewat use case. Sisi baca (posisi, saldo, PnL, alokasi) adalah proyeksi dari fungsi murni `replay(events) -> PortofolioState`, yaitu fold atas event. Proyeksi boleh di-cache di memori dengan kunci `chain_hash` head, kunci yang sama dengan cache LLM.
 
@@ -268,15 +269,15 @@ LOSS tanpa catatan tidak bisa dibuat sama sekali, dan setiap `match` atas `Event
 | Aplikasi | Test use case dengan adapter palsu di memori (fake) untuk setiap port |
 | Adapter | Integration test dengan Postgres sungguhan di container; klien HTTP diuji terhadap respons rekaman; adapter HyperEVM diuji terhadap node EVM lokal dengan precompile di-mock |
 | Kontrak | Foundry (unit, fuzz) + Slither |
-| Ujung ke ujung | Sedikit skenario di `portofolio-fe` (catat event → replay → anchor ke node lokal → verifikasi) |
+| Ujung ke ujung | Sedikit skenario di `zeNitH-FE` (catat event → replay → anchor ke node lokal → verifikasi) |
 
 **Frontend (React).** Folder per fitur (`summary`, `events`, `risk`, `assistant`, `proposals`, `verify`, `settings`). UI tidak mengandung logika bisnis, hanya presentasi dan format angka. Pemanggilan `invoke` dibungkus TanStack Query. Tipe TypeScript untuk command di-generate dari signature Rust (misalnya dengan tauri-specta) supaya tidak terjadi drift tipe antara frontend dan backend.
 
-**Python (`portofolio-ml`).** Layout `src/` sebagai package; lingkungan dikunci dengan uv; `ruff` + type checker; pytest. Modul dipisah: `data`, `features`, `models`, `evaluation`, `pipelines`, `serving` (ml-worker), `rlvr`. Semua model wajib dievaluasi lewat **satu harness walk-forward bersama**, sehingga leakage dicegah oleh struktur kode, bukan oleh disiplin per eksperimen. Model memakai antarmuka yang seragam (`fit`, `predict`, metadata untuk `model_runs`). Training dan serving tidak saling impor.
+**Python (`zeNitH-ML`).** Layout `src/` sebagai package; lingkungan dikunci dengan uv; `ruff` + type checker; pytest. Modul dipisah: `data`, `features`, `models`, `evaluation`, `pipelines`, `serving` (ml-worker), `rlvr`. Semua model wajib dievaluasi lewat **satu harness walk-forward bersama**, sehingga leakage dicegah oleh struktur kode, bukan oleh disiplin per eksperimen. Model memakai antarmuka yang seragam (`fit`, `predict`, metadata untuk `model_runs`). Training dan serving tidak saling impor.
 
-**Kontrak (`portofolio-chain`).** Layout Foundry standar (`src/`, `test/`, `script/`); alamat hasil deploy dicatat di `deployments/<chainId>.json`; Slither di CI.
+**Kontrak (`zeNitH-CHAIN`).** Layout Foundry standar (`src/`, `test/`, `script/`); alamat hasil deploy dicatat di `deployments/<chainId>.json`; Slither di CI.
 
-**ADR.** Decision log di bagian 2 dipindahkan menjadi Architecture Decision Records di `portofolio-be/spec/adr/NNNN-judul.md`. Keputusan baru selalu ditulis sebagai ADR baru; ADR lama tidak diedit, hanya ditandai "digantikan oleh".
+**ADR.** Decision log di bagian 2 dipindahkan menjadi Architecture Decision Records di `zeNitH-BE/spec/adr/NNNN-judul.md`. Keputusan baru selalu ditulis sebagai ADR baru; ADR lama tidak diedit, hanya ditandai "digantikan oleh".
 
 ---
 
@@ -289,6 +290,12 @@ LOSS tanpa catatan tidak bisa dibuat sama sekali, dan setiap `match` atas `Event
 - `seq` gapless per stream, ditentukan aplikasi di dalam transaksi yang memegang `pg_advisory_xact_lock` (satu lock per stream).
 - Koreksi ledger = `REVERSAL` + event baru. Satu event hanya bisa di-reverse sekali. REVERSAL tidak bisa di-reverse.
 - Presisi mengikuti `rust_decimal` (maks 28 digit signifikan): kuantitas `NUMERIC(28,18)`, USD `NUMERIC(28,8)`.
+- Aturan hitung replay (acuan: oracle Python `crypto_analyzer/oracle/ledger.py` di zeNitH-ML):
+  - `amount_usd` BUY/SELL = `quantity × price_usd`. Setiap nilai USD dibulatkan half-even ke 8 desimal dari hasil hitung eksak, sekali per nilai.
+  - Fee langsung menjadi realized PnL negatif dan tidak masuk cost basis. BUY: kas − (amount + fee). SELL: kas + (amount − fee).
+  - Posisi menyimpan (quantity, cost), bukan harga rata-rata. Cost yang dilepas saat SELL = `cost × qty_jual / qty_pegang` (eksak, lalu dibulatkan); jual habis melepas seluruh cost.
+  - DEPOSIT, WITHDRAW, LOSS, PROFIT hanya dalam USD (kas). REVERSAL membuat event sasarannya dianggap tidak pernah terjadi saat replay; REVERSAL yang membuat riwayat mustahil ditolak.
+  - Invariant eksak: kas + jumlah cost posisi = modal disetor + realized PnL.
 - Semua akses database lewat trait `LedgerStore`.
 
 ### 4.2 Ledger (stream 0)
@@ -487,8 +494,8 @@ Catatan: konfigurasi full-text `'simple'` dipilih karena catatan bercampur Indon
 
 ## 5. Spesifikasi hashing
 
-Fungsi hash: `keccak256`. Implementasi yang harus identik byte-per-byte terhadap test vector yang sama di `portofolio-be/spec/test-vectors/`:
-Rust (`portofolio-be`, crate `ledger-hash`, sumber kebenaran), Python (`portofolio-ml`: pembanding + ml-worker + RLVR), TypeScript (`portofolio-fe/apps/verify-web`), dan Solidity (`portofolio-chain`, hanya penggabungan node Merkle lewat `verifyLeaf`).
+Fungsi hash: `keccak256`. Implementasi yang harus identik byte-per-byte terhadap test vector yang sama di `zeNitH-BE/spec/test-vectors/`:
+Rust (`zeNitH-BE`, crate `ledger-hash`, sumber kebenaran), Python (`zeNitH-ML`: pembanding + ml-worker + RLVR), TypeScript (`zeNitH-FE/apps/verify-web`), dan Solidity (`zeNitH-CHAIN`, hanya penggabungan node Merkle lewat `verifyLeaf`).
 
 ### 5.1 Aturan umum (semua stream)
 
@@ -682,7 +689,7 @@ Langkah per siklus:
 - `verify_record(stream, seq)`: paket bukti JSON (payload kanonik, salt, proof, bitmask, stream, batch_id).
 - Tiga jalur verifikasi paket bukti, dari yang paling tidak bergantung pada saya:
   1. `eth_call` ke `verifyLeaf` di kontrak (setelah menghitung leaf dari payload + salt).
-  2. Halaman verifikasi statis (`portofolio-fe/apps/verify-web`) yang menghitung leaf dan root di browser lalu membaca `anchors(stream, batchId)`.
+  2. Halaman verifikasi statis (`zeNitH-FE/apps/verify-web`) yang menghitung leaf dan root di browser lalu membaca `anchors(stream, batchId)`.
   3. Aplikasi desktop.
 - Verifikasi forecast menambahkan cek `block_time < valid_from`.
 - Snapshot harga sebuah anchor dibaca dari log di `block_number` yang tersimpan (satu blok, aman dari batas `eth_getLogs`).
@@ -882,7 +889,7 @@ services:
       retries: 5
 
   ml-worker:
-    image: ghcr.io/<user>/portofolio-ml:${ML_TAG}   # tag eksplisit dari .env, bukan latest
+    image: ghcr.io/<user>/zenith-ml:${ML_TAG}   # tag eksplisit dari .env, bukan latest
     container_name: ledger-ml
     restart: unless-stopped
     depends_on:
@@ -896,7 +903,7 @@ services:
       - ml-models:/models             # cache bobot model
 
   ml-trainer:                          # hanya dijalankan manual: docker compose --profile gpu run ml-trainer ...
-    image: ghcr.io/<user>/portofolio-ml:${ML_TAG}
+    image: ghcr.io/<user>/zenith-ml:${ML_TAG}
     profiles: ["gpu"]
     environment:
       DATABASE_URL: postgresql://ledger:${POSTGRES_PASSWORD}@db:5432/ledger
@@ -919,7 +926,7 @@ volumes:
 - Image Postgres 18: volume di `/var/lib/postgresql` (bukan `/var/lib/postgresql/data`).
 - Named volume, bukan bind mount ke folder Windows, untuk data Postgres.
 - Port hanya di 127.0.0.1. Port 5432 bentrok → ganti sisi kiri ke 5433.
-- Untuk mengembangkan `portofolio-ml` secara lokal, buat `compose.override.yaml` (tidak di-commit) yang mengganti `image` dengan `build: ../../portofolio-ml`.
+- Untuk mengembangkan `zeNitH-ML` secara lokal, buat `compose.override.yaml` (tidak di-commit) yang mengganti `image` dengan `build: ../../zeNitH-ML`.
 
 ### 11.2 Pengalaman "hampir tanpa command"
 
@@ -993,24 +1000,24 @@ Tidak dijamin:
 Setiap fase harus bisa dipakai dan di-demo sendiri.
 
 **Fase 0 — Oracle Python**
-- Buat repo `portofolio-be` (mulai dari `spec/`: dokumen ini, ADR awal dari bagian 2, spesifikasi hashing) dan `portofolio-ml`. Pasang `CLAUDE.md`, `.claude/settings.json`, dan CI di keduanya sejak commit pertama.
-- Pindahkan `crypto_analyzer` ke `portofolio-ml`, pisahkan logika ledger dari notebook, perbaiki bug yang tercatat di `CLAUDE.md`.
+- Buat repo `zeNitH-BE` (mulai dari `spec/`: dokumen ini, ADR awal dari bagian 2, spesifikasi hashing) dan `zeNitH-ML`. Pasang `CLAUDE.md`, `.claude/settings.json`, dan CI di keduanya sejak commit pertama.
+- Pindahkan `crypto_analyzer` ke `zeNitH-ML`, pisahkan logika ledger dari notebook, perbaiki bug yang tercatat di `CLAUDE.md`.
 - Test invariant: `Nilai = Cost basis + Unrealized PnL`, `Cost basis = Modal disetor + Realized PnL`, replay deterministik.
-- Hashing v1 (stream 0) di Python. Generator fixture dan test vector; hasilnya di-PR ke `portofolio-be/spec/`; `spec/VERSION` = 1.
+- Hashing v1 (stream 0) di Python. Generator fixture dan test vector; hasilnya di-PR ke `zeNitH-BE/spec/`; `spec/VERSION` = 1.
 - Done: test Python hijau, fixture dan test vector tersedia.
 
 **Fase 1 — Core Rust**
-- Workspace Rust di `portofolio-be`; crate domain `ledger-core`, `ledger-hash` (termasuk proof + bitmask), `analytics`; kerangka `ledger-app` dengan port (trait) dan adapter palsu untuk test.
+- Workspace Rust di `zeNitH-BE`; crate domain `ledger-core`, `ledger-hash` (termasuk proof + bitmask), `analytics`; kerangka `ledger-app` dengan port (trait) dan adapter palsu untuk test.
 - Differential test terhadap semua fixture (ledger identik 8 desimal USD; statistik selisih relatif ≤ 1e-9). Hashing identik byte-per-byte dengan Python. Spesifikasi stream 0 dibekukan.
 - Done: `cargo test` hijau termasuk property test.
 
 **Fase 2 — Postgres + store**
-- `adapter-postgres` di `portofolio-be`: migration bagian 4.2 dan 4.4, implementasi port `LedgerStore`, advisory lock, integration test dengan Postgres di container. Compose (`db` saja dulu) di `portofolio-be/infra/`.
+- `adapter-postgres` di `zeNitH-BE`: migration bagian 4.2 dan 4.4, implementasi port `LedgerStore`, advisory lock, integration test dengan Postgres di container. Compose (`db` saja dulu) di `zeNitH-BE/infra/`.
 - Migrasi data lama, koreksi #194, `verify_history(0)`. Backup manual `pg_dump`.
 - Done: replay dari Postgres identik dengan sistem lama; UPDATE/DELETE ditolak; ubah satu byte → verifikasi gagal.
 
 **Fase 3 — Aplikasi Tauri + dashboard + backup otomatis**
-- Repo `portofolio-fe` (aplikasi desktop). Command `invoke` (adapter penggerak tipis ke use case `ledger-app`): catat event, list, reversal, summary, alokasi + drift, laporan risiko. Dashboard React, cek kesehatan DB, mode demo.
+- Repo `zeNitH-FE` (aplikasi desktop). Command `invoke` (adapter penggerak tipis ke use case `ledger-app`): catat event, list, reversal, summary, alokasi + drift, laporan risiko. Dashboard React, cek kesehatan DB, mode demo.
 - Backup terjadwal + enkripsi + luar lokasi + restore & verify (verifikasi chain aktif setelah Fase 6). Putuskan tujuan backup.
 - Done: aplikasi dibuka dua klik dengan data asli; backup bisa dipulihkan.
 
@@ -1024,8 +1031,8 @@ Setiap fase harus bisa dipakai dan di-demo sendiri.
 - Done: set evaluasi 30 pertanyaan, recall@5 dan MRR terukur, ablasi dan perbandingan long context terdokumentasi.
 
 **Fase 6 — Anchoring (kontrak v2)**
-- Repo `portofolio-chain`: kontrak + test Foundry (termasuk `verifyLeaf` terhadap test vector spec) + Slither, deploy testnet, `deployments/998.json`, verifikasi source, ABI di GitHub Release.
-- Scheduler stream 0, `verify_record`, ekspor paket bukti, `portofolio-fe/apps/verify-web`, snapshot harga dari konfigurasi.
+- Repo `zeNitH-CHAIN`: kontrak + test Foundry (termasuk `verifyLeaf` terhadap test vector spec) + Slither, deploy testnet, `deployments/998.json`, verifikasi source, ABI di GitHub Release.
+- Scheduler stream 0, `verify_record`, ekspor paket bukti, `zeNitH-FE/apps/verify-web`, snapshot harga dari konfigurasi.
 - Done: anchor harian berjalan; demo ubah satu event di DB → pre-anchor check menolak; satu event terverifikasi lewat `eth_call` dan lewat browser.
 
 **Fase 7 — ML**
@@ -1037,7 +1044,7 @@ Setiap fase harus bisa dipakai dan di-demo sendiri.
 - Done: forecast harian otomatis, ter-anchor sebelum `valid_from`, dan dievaluasi terhadap realisasi.
 
 **Fase 8 — Packaging dan CI**
-- Installer Windows di GitHub Release, README showcase per repo (arsitektur, model ancaman, cara verifikasi, demo, hasil eksperimen), matriks kompatibilitas versi di `portofolio-be/spec/`, opsional GitHub organization yang menautkan keempat repo. Tag rilis dibuat oleh saya.
+- Installer Windows di GitHub Release, README showcase per repo (arsitektur, model ancaman, cara verifikasi, demo, hasil eksperimen), matriks kompatibilitas versi di `zeNitH-BE/spec/`, opsional GitHub organization yang menautkan keempat repo. Tag rilis dibuat oleh saya.
 
 **Riset R1 — RLVR** (setelah Fase 4; bagian 10.1–10.2): pre-registration stream 2 → tingkat 1 di laptop → tingkat 2 di T4 → laporan (model card, kurva, pass@k).
 
@@ -1076,10 +1083,10 @@ Nominal untuk dua butir pertama ada di catatan pribadi `crypto_analyzer/KONTEKS_
 
 | Repo | Scope |
 |---|---|
-| `portofolio-fe` | `ui`, `commands`, `bundle`, `verify-web`, `vendor`, `deps` |
-| `portofolio-be` | `core`, `hash`, `analytics`, `app`, `postgres`, `exchanges`, `hyperevm`, `anthropic`, `mlworker`, `secrets`, `mcp`, `infra`, `spec`, `adr`, `vendor`, `deps` |
-| `portofolio-chain` | `anchor`, `verify`, `deploy`, `vendor`, `deps` |
-| `portofolio-ml` | `oracle`, `data`, `vol`, `var`, `regime`, `anomaly`, `cov`, `rag`, `worker`, `rlvr`, `exp`, `deps` |
+| `zeNitH-FE` | `ui`, `commands`, `bundle`, `verify-web`, `vendor`, `deps` |
+| `zeNitH-BE` | `core`, `hash`, `analytics`, `app`, `postgres`, `exchanges`, `hyperevm`, `anthropic`, `mlworker`, `secrets`, `mcp`, `infra`, `spec`, `adr`, `vendor`, `deps` |
+| `zeNitH-CHAIN` | `anchor`, `verify`, `deploy`, `vendor`, `deps` |
+| `zeNitH-ML` | `oracle`, `data`, `vol`, `var`, `regime`, `anomaly`, `cov`, `rag`, `worker`, `rlvr`, `exp`, `deps` |
 
 ### 16.2 Format commit plan
 
@@ -1177,7 +1184,7 @@ Catatan:
 # <nama-repo>
 
 Bagian dari Verifiable Crypto Portofolio Ledger.
-Rencana lengkap: `../portofolio-be/spec/PROJECT_PLAN.md`.
+Rencana lengkap: `../zeNitH-BE/spec/PROJECT_PLAN.md`.
 Sebelum bekerja, baca bagian yang relevan: §0, §3.2, <bagian khusus repo ini>.
 
 ## Aturan git (wajib, tanpa pengecualian)
@@ -1199,5 +1206,5 @@ Sebelum bekerja, baca bagian yang relevan: §0, §3.2, <bagian khusus repo ini>.
 
 - Trunk-based: `main` dilindungi (wajib CI hijau), branch fitur berumur pendek, PR tetap dipakai walau bekerja sendiri supaya CI berjalan.
 - Merge dengan **rebase merge atau merge commit, bukan squash**, supaya partisi commit tetap utuh di `main`.
-- Tag SemVer per repo (`v0.4.0`), semuanya dibuat oleh saya. Versi spec dicatat di `portofolio-be/spec/VERSION` dan disebut di catatan rilis be.
+- Tag SemVer per repo (`v0.4.0`), semuanya dibuat oleh saya. Versi spec dicatat di `zeNitH-BE/spec/VERSION` dan disebut di catatan rilis be.
 - Changelog bisa di-generate dari Conventional Commits (misalnya git-cliff), dijalankan oleh saya.

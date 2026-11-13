@@ -1,0 +1,21 @@
+[workspace]
+resolver= "2"
+members = [
+    "crates/ledger-core",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["Stephen"]
+license = "MIT"
+
+
+[workspace.dependencies]
+rust_decimal = { version = "1.36", features = ["serde-with-str"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+uuid = { version = "1.11", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+proptest = "1.6"
