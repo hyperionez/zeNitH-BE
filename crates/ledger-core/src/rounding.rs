@@ -8,7 +8,7 @@ fn fraction(d: Decimal) -> (BigInt, BigInt){
     (pembilang, penyebut)
 }
 
-fn round_usd(num: BigInt, den: BigInt) -> Option<Decimal>{
+pub fn round_usd(num: BigInt, den: BigInt) -> Option<Decimal>{
     let num = num * BigInt::from(10).pow(USD_PLACES);
     let q = &num / &den;
     let r = &num % &den;
