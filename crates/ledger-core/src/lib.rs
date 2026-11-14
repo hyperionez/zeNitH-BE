@@ -1,25 +1,12 @@
-// pub fn add(left: u64, right: u64) -> u64 {
-//     left + right
-// }
-
-// #[cfg(test)]
-// mod tests {
-//     use super::*;
-
-//     #[test]
-//     fn it_works() {
-//         let result = add(2, 2);
-//         assert_eq!(result, 4);
-//     }
-// }
-
-use std::collections::BTreeMap;
-
+use std::{collections::BTreeMap};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
+
+mod rounding;
+mod validate;
 
 pub const USD_PLACES : u32 = 8;
 pub const QTY_PLACES : u32 = 18;
@@ -30,7 +17,7 @@ pub enum LedgerError{
     SequenceGap {pos : usize, seq:u64},
 
     #[error("#{seq}: kas jadi minus ({cash})")]
-    NegativeCheck {
+    NegativeCash {
         seq : u64,
         cash : Decimal
     },
@@ -40,22 +27,23 @@ pub enum LedgerError{
         seq : u64, asset: String, sell_qty: Decimal, held_qty : Decimal
     },
 
-    #[error("#{seq}: sasaran #{reverse_seq} tidak ada sebelum event ini")]
+    #[error("#{seq}: sasaran #{reverses_seq} tidak ada sebelum event ini")]
     TargetNotFound{
-        seq : u64, reverse_seq:u64
+        seq : u64, reverses_seq:u64
     },
     
-    #[error("#{seq}: REVERSAL tidak bisa di reverse")]
+    #[error("#{seq}: REVERSAL tidak bisa di reverses")]
     CannotReverseReversal{seq : u64},
 
-    #[error("#{seq} : sudah pernah di reverse ({reverse_seq})")]
-    AlreadyReveresed{seq : u64, reverse_seq: u64},
+    #[error("#{seq} : sudah pernah di reverses ({reverses_seq})")]
+    AlreadyReversed{seq : u64, reverses_seq: u64},
 
     #[error("#{seq}: {msg}")]
     InvalidEvent{seq:u64, msg : String},
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum EventType{
     Buy, Sell, Deposit, Withdraw, Loss, Profit, Reversal
 }
@@ -71,7 +59,7 @@ pub struct Event{
     pub amount_usd: Decimal,
     pub fee_usd : Decimal,
     pub note : Option<String>,
-    pub reverse_seq: Option<u64>,
+    pub reverses_seq: Option<u64>,
     #[serde(default)]
     pub event_id: Option<Uuid>,
     #[serde(default)]
@@ -94,4 +82,12 @@ pub struct LedgerState {
     pub capital : Decimal,
     pub realized_pnl : Decimal,
     pub positions: BTreeMap<String, Position>,
+}
+
+pub fn replay(events: &[Event]) -> Result<LedgerState, LedgerError> {
+    todo!()
+}
+
+pub fn mul(a: Decimal, b : Decimal) -> Decimal{
+    return a * b;
 }
