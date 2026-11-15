@@ -11,7 +11,7 @@ serde.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 chrono.workspace = true
-num-bigint = "0.5.1"
+num-bigint.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
