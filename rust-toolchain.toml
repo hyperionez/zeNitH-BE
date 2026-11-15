@@ -1,0 +1,6 @@
+# Versi Rust dikunci supaya laptop dan CI identik; lint clippy baru di rilis
+# berikutnya tidak bisa tiba-tiba memerahkan CI. Naik versi = satu commit sengaja.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
