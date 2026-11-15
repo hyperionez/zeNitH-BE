@@ -1,38 +1,36 @@
-// impor: Event, LedgerState, replay dari crate ledger_core; Deserialize dari serde
-use ledger_core::{Event,replay, LedgerState};
-use serde::{Deserialize};
-// struct Case: name, events, expected (bisa null)
-// struct Fixture: cases
+//! Differential test: `replay` Rust harus memberi hasil yang sama persis dengan oracle Python
+//! untuk setiap case di `spec/fixtures/ledger-v1.json`.
+//! Case dengan `expected: null` adalah riwayat yang wajib ditolak.
+
+use ledger_core::{replay, Event, LedgerState};
+use serde::Deserialize;
 
 #[derive(Deserialize)]
-pub struct Case {
-    name : String,
+struct FixtureCase {
+    name: String,
     events: Vec<Event>,
-    expected: Option<LedgerState>
+    expected: Option<LedgerState>,
 }
 
 #[derive(Deserialize)]
-pub struct Fixture{
-    cases: Vec<Case>,
+struct FixtureFile {
+    cases: Vec<FixtureCase>,
 }
 
 #[test]
-pub fn replay_fixture(){
-    let text = include_str!("../../../spec/fixtures/ledger-v1.json");
-    let fixture : Fixture = serde_json::from_str(text).unwrap();
+fn replay_matches_python_oracle() {
+    let fixture_json = include_str!("../../../spec/fixtures/ledger-v1.json");
+    let fixture: FixtureFile = serde_json::from_str(fixture_json).unwrap();
     assert_eq!(fixture.cases.len(), 21);
+
     for case in &fixture.cases {
-        match(&replay(&case.events), &case.expected){
-            (Ok(state), Some(exp)) => assert_eq!(state,exp, "{}", case.name),
-            (Err(_), None) => {},
+        match (&replay(&case.events), &case.expected) {
+            (Ok(actual_state), Some(expected_state)) => {
+                assert_eq!(actual_state, expected_state, "{}", case.name)
+            }
+            (Err(_), None) => {}
             (Ok(_), None) => panic!("{} seharusnya ditolak", case.name),
-            (Err(e), Some(_)) => panic!("{} seharusnya di terima {}", case.name, e)
+            (Err(error), Some(_)) => panic!("{} seharusnya diterima: {error}", case.name),
         }
     }
 }
-// #[test] fn ...
-//   baca file fixture saat compile (include_str!, path ../../../spec/fixtures/ledger-v1.json)
-//   parse jadi Fixture (unwrap boleh di test)
-//   pastikan jumlah case 21
-//   untuk setiap case (pinjam, jangan ambil):
-//     cocokkan (hasil replay, expected) ke 4 kombinasi di tabel
