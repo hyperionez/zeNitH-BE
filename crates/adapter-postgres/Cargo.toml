@@ -1,0 +1,21 @@
+[package]
+name = "adapter-postgres"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+ledger-app.workspace = true
+ledger-core.workspace = true
+ledger-hash.workspace = true
+chrono.workspace = true
+rust_decimal.workspace = true
+sqlx.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

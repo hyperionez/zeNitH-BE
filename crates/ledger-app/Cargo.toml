@@ -1,0 +1,21 @@
+[package]
+name = "ledger-app"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+ledger-core.workspace = true
+ledger-hash.workspace = true
+chrono.workspace = true
+getrandom.workspace = true
+rust_decimal.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

@@ -3,6 +3,8 @@ resolver= "2"
 members = [
     "crates/ledger-core",
     "crates/ledger-hash",
+    "crates/ledger-app",
+    "crates/adapter-postgres",
 ]
 
 [workspace.package]
@@ -22,7 +24,12 @@ chrono = { version = "0.4", features = ["serde"] }
 proptest = "1.6"
 num-bigint = "0.5.1"
 sha3 = "0.12"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync"] }
+getrandom = "0.4"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate", "rust_decimal", "chrono", "uuid"] }
 ledger-core = { path = "crates/ledger-core" }
+ledger-hash = { path = "crates/ledger-hash" }
+ledger-app = { path = "crates/ledger-app" }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
