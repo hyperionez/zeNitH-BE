@@ -1,10 +1,3 @@
-//! ledger-core: inti pembukuan portofolio.
-//!
-//! Isinya satu fungsi murni, `replay(events) -> LedgerState`: riwayat event diputar ulang
-//! dari nol untuk menghasilkan saldo kas, modal, realized PnL, dan posisi per aset.
-//! Tanpa I/O dan tanpa jam, jadi input yang sama selalu memberi hasil yang sama.
-//! Hasilnya harus identik dengan oracle Python (dicek oleh `tests/fixture.rs`).
-
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -19,12 +12,9 @@ mod validate;
 use apply::apply_event;
 use validate::validate_event;
 
-/// Nilai USD disimpan dengan 8 desimal (kolom `NUMERIC(28,8)`).
 pub const USD_DECIMAL_PLACES: u32 = 8;
-/// Kuantitas aset disimpan dengan 18 desimal (kolom `NUMERIC(28,18)`).
 pub const QUANTITY_DECIMAL_PLACES: u32 = 18;
 
-/// Alasan riwayat ditolak. Setiap varian membawa `seq` event yang bermasalah.
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum LedgerError {
     #[error(
@@ -35,11 +25,12 @@ pub enum LedgerError {
     #[error("#{seq}: kas jadi minus ({cash})")]
     NegativeCash { seq: u64, cash: Decimal },
 
-    #[error("#{seq}: jual {sell_quantity} {asset}, hanya {held_quantity} dipegang")]
+    #[error("#{seq}: {event_type:?} {quantity} {asset}, hanya {held_quantity} dipegang")]
     InsufficientQuantity {
         seq: u64,
+        event_type: EventType,
         asset: String,
-        sell_quantity: Decimal,
+        quantity: Decimal,
         held_quantity: Decimal,
     },
 
@@ -57,7 +48,7 @@ pub enum LedgerError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum EventType {
     Buy,
     Sell,
@@ -66,10 +57,33 @@ pub enum EventType {
     Loss,
     Profit,
     Reversal,
+    FiatBuy,
+    FiatSell,
+    Airdrop,
+    CoinLoss,
 }
 
-/// Satu baris riwayat. Nama field mengikuti kontrak JSON di `spec/`.
-/// Empat field terakhir hanya identitas: ikut di-hash, tapi tidak memengaruhi replay.
+impl EventType {
+    pub fn changes_position(self) -> bool {
+        matches!(
+            self,
+            Self::Buy
+                | Self::Sell
+                | Self::FiatBuy
+                | Self::FiatSell
+                | Self::Airdrop
+                | Self::CoinLoss
+        )
+    }
+
+    pub fn requires_note(self) -> bool {
+        matches!(
+            self,
+            Self::Loss | Self::Profit | Self::Reversal | Self::Airdrop | Self::CoinLoss
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     pub seq: u64,
@@ -92,15 +106,12 @@ pub struct Event {
     pub source: Option<String>,
 }
 
-/// Posisi satu aset. Menyimpan total cost, bukan harga rata-rata, karena cost / quantity
-/// bisa berupa desimal tak berujung yang dipotong berbeda oleh tiap bahasa.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Position {
     pub quantity: Decimal,
     pub cost: Decimal,
 }
 
-/// Hasil replay. Selalu berlaku: cash + total cost posisi = capital + realized_pnl.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LedgerState {
     pub cash: Decimal,
@@ -109,10 +120,6 @@ pub struct LedgerState {
     pub positions: BTreeMap<String, Position>,
 }
 
-/// Putar ulang seluruh riwayat menjadi saldo.
-///
-/// Dua putaran: pertama cek urutan seq dan bentuk tiap event, lalu hitung saldo.
-/// Event yang di-REVERSAL dilewati, seolah tidak pernah terjadi.
 pub fn replay(events: &[Event]) -> Result<LedgerState, LedgerError> {
     for (index, event) in events.iter().enumerate() {
         let expected_seq = index as u64 + 1;

@@ -1,7 +1,3 @@
-//! Differential test: `replay` Rust harus memberi hasil yang sama persis dengan oracle Python
-//! untuk setiap case di `spec/fixtures/ledger-v1.json`.
-//! Case dengan `expected: null` adalah riwayat yang wajib ditolak.
-
 use ledger_core::{replay, Event, LedgerState};
 use serde::Deserialize;
 
@@ -19,9 +15,9 @@ struct FixtureFile {
 
 #[test]
 fn replay_matches_python_oracle() {
-    let fixture_json = include_str!("../../../spec/fixtures/ledger-v1.json");
+    let fixture_json = include_str!("../../../spec/fixtures/ledger-v2.json");
     let fixture: FixtureFile = serde_json::from_str(fixture_json).unwrap();
-    assert_eq!(fixture.cases.len(), 21);
+    assert_eq!(fixture.cases.len(), 37);
 
     for case in &fixture.cases {
         match (&replay(&case.events), &case.expected) {

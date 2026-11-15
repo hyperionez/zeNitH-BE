@@ -1,7 +1,3 @@
-//! Menerapkan satu event yang sudah lolos validasi ke saldo (metode average cost, USDT = kas).
-//!
-//! Fee langsung dicatat sebagai rugi (realized PnL negatif), tidak masuk cost basis.
-
 use rust_decimal::Decimal;
 
 use crate::rounding::multiply_divide_usd;
@@ -28,60 +24,32 @@ pub(crate) fn apply_event(state: &mut LedgerState, event: &Event) -> Result<(), 
             state.realized_pnl += amount;
         }
         EventType::Buy => {
-            let (Some(asset), Some(buy_quantity)) = (&event.asset, event.quantity) else {
-                return Err(LedgerError::InvalidEvent {
-                    seq: event.seq,
-                    reason: "BUY tanpa asset/quantity".to_string(),
-                });
-            };
-            let position = state.positions.entry(asset.clone()).or_default();
-            position.quantity += buy_quantity;
-            position.cost += amount;
+            add_to_position(state, event)?;
             state.cash -= amount + fee;
             state.realized_pnl -= fee;
         }
         EventType::Sell => {
-            let (Some(asset), Some(sell_quantity)) = (&event.asset, event.quantity) else {
-                return Err(LedgerError::InvalidEvent {
-                    seq: event.seq,
-                    reason: "SELL tanpa asset/quantity".to_string(),
-                });
-            };
-            let position = match state.positions.get_mut(asset) {
-                Some(position) if sell_quantity <= position.quantity => position,
-                missing_or_too_small => {
-                    let held_quantity =
-                        missing_or_too_small.map_or(Decimal::ZERO, |position| position.quantity);
-                    return Err(LedgerError::InsufficientQuantity {
-                        seq: event.seq,
-                        asset: asset.clone(),
-                        sell_quantity,
-                        held_quantity,
-                    });
-                }
-            };
-
-            // Cost yang dilepas sebanding dengan porsi yang dijual. Jual habis melepas
-            // seluruh cost supaya tidak tersisa receh hasil pembulatan.
-            let released_cost = if sell_quantity == position.quantity {
-                position.cost
-            } else {
-                multiply_divide_usd(position.cost, sell_quantity, position.quantity).ok_or_else(
-                    || LedgerError::InvalidEvent {
-                        seq: event.seq,
-                        reason: "cost yang dilepas terlalu besar".to_string(),
-                    },
-                )?
-            };
-            position.quantity -= sell_quantity;
-            position.cost -= released_cost;
-            let is_fully_sold = position.quantity.is_zero();
-
+            let released_cost = release_from_position(state, event)?;
             state.cash += amount - fee;
             state.realized_pnl += amount - released_cost - fee;
-            if is_fully_sold {
-                state.positions.remove(asset);
-            }
+        }
+        EventType::FiatBuy => {
+            add_to_position(state, event)?;
+            state.capital += amount + fee;
+            state.realized_pnl -= fee;
+        }
+        EventType::FiatSell => {
+            let released_cost = release_from_position(state, event)?;
+            state.capital -= amount - fee;
+            state.realized_pnl += amount - released_cost - fee;
+        }
+        EventType::Airdrop => {
+            add_to_position(state, event)?;
+            state.realized_pnl += amount;
+        }
+        EventType::CoinLoss => {
+            let released_cost = release_from_position(state, event)?;
+            state.realized_pnl -= released_cost;
         }
         EventType::Reversal => {}
     }
@@ -93,4 +61,57 @@ pub(crate) fn apply_event(state: &mut LedgerState, event: &Event) -> Result<(), 
         });
     }
     Ok(())
+}
+
+fn asset_and_quantity(event: &Event) -> Result<(&String, Decimal), LedgerError> {
+    match (&event.asset, event.quantity) {
+        (Some(asset), Some(quantity)) => Ok((asset, quantity)),
+        _ => Err(LedgerError::InvalidEvent {
+            seq: event.seq,
+            reason: format!("{:?} tanpa asset/quantity", event.event_type),
+        }),
+    }
+}
+
+fn add_to_position(state: &mut LedgerState, event: &Event) -> Result<(), LedgerError> {
+    let (asset, quantity) = asset_and_quantity(event)?;
+    let position = state.positions.entry(asset.clone()).or_default();
+    position.quantity += quantity;
+    position.cost += event.amount_usd;
+    Ok(())
+}
+
+fn release_from_position(state: &mut LedgerState, event: &Event) -> Result<Decimal, LedgerError> {
+    let (asset, quantity) = asset_and_quantity(event)?;
+    let position = match state.positions.get_mut(asset) {
+        Some(position) if quantity <= position.quantity => position,
+        missing_or_too_small => {
+            let held_quantity =
+                missing_or_too_small.map_or(Decimal::ZERO, |position| position.quantity);
+            return Err(LedgerError::InsufficientQuantity {
+                seq: event.seq,
+                event_type: event.event_type,
+                asset: asset.clone(),
+                quantity,
+                held_quantity,
+            });
+        }
+    };
+
+    let released_cost = if quantity == position.quantity {
+        position.cost
+    } else {
+        multiply_divide_usd(position.cost, quantity, position.quantity).ok_or_else(|| {
+            LedgerError::InvalidEvent {
+                seq: event.seq,
+                reason: "cost yang dilepas terlalu besar".to_string(),
+            }
+        })?
+    };
+    position.quantity -= quantity;
+    position.cost -= released_cost;
+    if position.quantity.is_zero() {
+        state.positions.remove(asset);
+    }
+    Ok(released_cost)
 }

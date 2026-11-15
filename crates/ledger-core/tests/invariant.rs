@@ -1,19 +1,9 @@
-//! Property test: untuk riwayat sah apa pun, invariant pembukuan berlaku secara eksak:
-//!
-//!     cash + total cost posisi = capital + realized_pnl,   dan cash >= 0
-//!
-//! Cara kerja: proptest membuat daftar operasi acak (angka karangan). Setiap operasi diubah
-//! menjadi event lalu dicoba lewat `replay`. Event yang ditolak dibuang, jadi yang tersisa
-//! selalu riwayat sah. Invariant dicek setelah setiap event yang diterima.
-
 use ledger_core::{replay, Event, EventType, LedgerState};
 use proptest::prelude::*;
 use rust_decimal::{Decimal, RoundingStrategy};
 
 const ASSETS: [&str; 3] = ["BTC", "ETH", "SOL"];
 
-/// Bahan mentah satu event. Angka disimpan sebagai bilangan bulat dalam satuan terkecil
-/// (sen, 0.001 koin, 0.000001 USD) supaya proptest bisa membangkitkannya dengan mudah.
 #[derive(Debug, Clone)]
 enum Operation {
     Deposit { amount_cents: i64 },
@@ -22,6 +12,10 @@ enum Operation {
     Profit { amount_cents: i64 },
     Buy(TradeInput),
     Sell(TradeInput),
+    FiatBuy(TradeInput),
+    FiatSell(TradeInput),
+    Airdrop(TradeInput),
+    CoinLoss(TradeInput),
     Reversal { target_pick: usize },
 }
 
@@ -49,7 +43,11 @@ fn operation_strategy() -> impl Strategy<Value = Operation> {
         1 => amount_cents.clone().prop_map(|amount_cents| Operation::Loss { amount_cents }),
         1 => amount_cents.prop_map(|amount_cents| Operation::Profit { amount_cents }),
         3 => trade_input.clone().prop_map(Operation::Buy),
-        2 => trade_input.prop_map(Operation::Sell),
+        2 => trade_input.clone().prop_map(Operation::Sell),
+        1 => trade_input.clone().prop_map(Operation::FiatBuy),
+        1 => trade_input.clone().prop_map(Operation::FiatSell),
+        1 => trade_input.clone().prop_map(Operation::Airdrop),
+        1 => trade_input.prop_map(Operation::CoinLoss),
         1 => any::<usize>().prop_map(|target_pick| Operation::Reversal { target_pick }),
     ]
 }
@@ -72,7 +70,6 @@ fn cash_event(seq: u64, event_type: EventType, amount_usd: Decimal) -> Event {
     }
 }
 
-/// Harga 6 desimal x quantity 3 desimal = 9 desimal, jadi pembulatan ke 8 desimal ikut teruji.
 fn trade_event(seq: u64, event_type: EventType, input: &TradeInput) -> Event {
     let quantity = Decimal::new(input.quantity_thousandths, 3);
     let price_usd = Decimal::new(input.price_millionths, 6);
@@ -107,6 +104,18 @@ fn to_event(operation: &Operation, seq: u64) -> Event {
         },
         Operation::Buy(input) => trade_event(seq, EventType::Buy, input),
         Operation::Sell(input) => trade_event(seq, EventType::Sell, input),
+        Operation::FiatBuy(input) => trade_event(seq, EventType::FiatBuy, input),
+        Operation::FiatSell(input) => trade_event(seq, EventType::FiatSell, input),
+        Operation::Airdrop(input) => Event {
+            note: test_note,
+            fee_usd: Decimal::ZERO,
+            ..trade_event(seq, EventType::Airdrop, input)
+        },
+        Operation::CoinLoss(input) => Event {
+            note: test_note,
+            fee_usd: Decimal::ZERO,
+            ..trade_event(seq, EventType::CoinLoss, input)
+        },
         Operation::Reversal { target_pick } => Event {
             note: test_note,
             reverses_seq: Some(*target_pick as u64 % seq + 1),

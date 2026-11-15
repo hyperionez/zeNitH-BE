@@ -1,5 +1,3 @@
-//! Validasi bentuk event sebelum dihitung. Aturannya sama dengan `_validate` di oracle Python.
-
 use rust_decimal::Decimal;
 
 use crate::rounding::multiply_usd;
@@ -12,7 +10,6 @@ fn invalid_event(seq: u64, reason: &str) -> LedgerError {
     }
 }
 
-/// Nilai harus > 0 dan tidak melebihi jumlah desimal yang muat di database.
 fn require_positive(
     seq: u64,
     field_name: &str,
@@ -34,21 +31,12 @@ fn require_positive(
     Ok(())
 }
 
-/// Cek satu event terhadap event-event sebelumnya (`earlier_events`).
-///
-/// REVERSAL hanya boleh membatalkan event yang sudah ada, bukan REVERSAL lain,
-/// dan setiap event hanya bisa dibatalkan sekali.
-/// Batasan: sasaran REVERSAL dicari secara linear (O(n²) untuk satu replay penuh);
-/// ganti dengan peta seq kalau riwayat mencapai puluhan ribu event.
 pub(crate) fn validate_event(event: &Event, earlier_events: &[Event]) -> Result<(), LedgerError> {
-    let requires_note = matches!(
-        event.event_type,
-        EventType::Loss | EventType::Profit | EventType::Reversal
-    );
-    if requires_note && event.note.as_deref().unwrap_or("").trim().is_empty() {
+    let event_type = event.event_type;
+    if event_type.requires_note() && event.note.as_deref().unwrap_or("").trim().is_empty() {
         return Err(invalid_event(
             event.seq,
-            "LOSS/PROFIT/REVERSAL wajib punya note",
+            &format!("{event_type:?} wajib punya note"),
         ));
     }
     if (event.event_type == EventType::Reversal) != event.reverses_seq.is_some() {
@@ -87,9 +75,12 @@ pub(crate) fn validate_event(event: &Event, earlier_events: &[Event]) -> Result<
         event.amount_usd,
         USD_DECIMAL_PLACES,
     )?;
-    if matches!(event.event_type, EventType::Buy | EventType::Sell) {
+    if event_type.changes_position() {
         if event.asset.as_deref().unwrap_or("").is_empty() {
-            return Err(invalid_event(event.seq, "BUY/SELL wajib punya asset"));
+            return Err(invalid_event(
+                event.seq,
+                &format!("{event_type:?} wajib punya asset"),
+            ));
         }
         let quantity = event
             .quantity
@@ -112,6 +103,16 @@ pub(crate) fn validate_event(event: &Event, earlier_events: &[Event]) -> Result<
                 event.seq,
                 "amount_usd tidak sama dengan quantity x price_usd",
             ));
+        }
+        let is_free_transfer = matches!(event_type, EventType::Airdrop | EventType::CoinLoss);
+        if is_free_transfer && !fee.is_zero() {
+            return Err(invalid_event(
+                event.seq,
+                &format!("{event_type:?} tidak boleh punya fee"),
+            ));
+        }
+        if event_type == EventType::FiatSell && fee > event.amount_usd {
+            return Err(invalid_event(event.seq, "fee_usd melebihi amount_usd"));
         }
     }
     Ok(())
