@@ -1,5 +1,3 @@
-# CI zeNitH-BE: setiap push ke main dan setiap PR wajib lolos format, lint, test,
-# dan pindaian secret sebelum boleh di-merge.
 name: ci
 
 on:
@@ -10,16 +8,30 @@ on:
 jobs:
   rust:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: ledger
+          POSTGRES_PASSWORD: ledger
+          POSTGRES_DB: ledger
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ledger -d ledger"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
-      # Pasang versi Rust yang dikunci di rust-toolchain.toml, sama dengan di laptop.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+        env:
+          DATABASE_URL: postgres://ledger:ledger@localhost:5432/ledger
 
-  # Menolak commit yang tidak sengaja membawa API key atau secret lain.
   gitleaks:
     runs-on: ubuntu-latest
     steps:
