@@ -1,7 +1,3 @@
-//! Contract test: setiap byte keluaran ledger-hash harus sama dengan test vector
-//! `spec/test-vectors/stream0-v1.json` yang dibuat oracle Python. Implementasi TypeScript
-//! dan Solidity nanti diuji dengan file yang sama.
-
 use ledger_core::Event;
 use ledger_hash::{
     canonical_payload, chain_hash, leaf_hash, merkle_proof, merkle_root, verify_proof, Hash,
@@ -43,7 +39,6 @@ struct VectorProof {
     sibling_on_left: u64,
 }
 
-/// "0xabcd..." (64 digit hex) -> 32 byte.
 fn parse_hash(hex_text: &str) -> Hash {
     let digits = hex_text
         .strip_prefix("0x")

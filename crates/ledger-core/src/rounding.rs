@@ -1,23 +1,14 @@
-//! Perkalian USD yang eksak lalu dibulatkan sekali ke 8 desimal (half-even).
-//!
-//! Kenapa tidak cukup `Decimal * Decimal`: hasil antara bisa melebihi 28 digit dan
-//! dibulatkan diam-diam, sehingga berbeda dengan oracle Python. Di sini hitungan
-//! dilakukan sebagai pecahan BigInt, jadi tidak ada pembulatan sampai langkah terakhir.
-
 use num_bigint::BigInt;
 use rust_decimal::Decimal;
 
 use crate::USD_DECIMAL_PLACES;
 
-/// Ubah Decimal menjadi pecahan eksak: 1.25 -> (125, 100).
 fn to_fraction(value: Decimal) -> (BigInt, BigInt) {
     let numerator = BigInt::from(value.mantissa());
     let denominator = BigInt::from(10).pow(value.scale());
     (numerator, denominator)
 }
 
-/// Bulatkan numerator/denominator ke 8 desimal, half-even (tepat di tengah -> ke angka genap).
-/// `None` kalau hasilnya terlalu besar untuk Decimal.
 fn round_to_usd(numerator: BigInt, denominator: BigInt) -> Option<Decimal> {
     let scaled_numerator = numerator * BigInt::from(10).pow(USD_DECIMAL_PLACES);
     let quotient = &scaled_numerator / &denominator;
@@ -36,7 +27,6 @@ fn round_to_usd(numerator: BigInt, denominator: BigInt) -> Option<Decimal> {
     Decimal::try_from_i128_with_scale(mantissa, USD_DECIMAL_PLACES).ok()
 }
 
-/// `first x second`, dibulatkan ke 8 desimal. Dipakai untuk amount = quantity x price.
 pub(crate) fn multiply_usd(first: Decimal, second: Decimal) -> Option<Decimal> {
     let (first_numerator, first_denominator) = to_fraction(first);
     let (second_numerator, second_denominator) = to_fraction(second);
@@ -46,8 +36,6 @@ pub(crate) fn multiply_usd(first: Decimal, second: Decimal) -> Option<Decimal> {
     )
 }
 
-/// `value x multiplier / divisor`, dibulatkan ke 8 desimal.
-/// Dipakai untuk cost yang dilepas saat SELL = cost x quantity_jual / quantity_dipegang.
 pub(crate) fn multiply_divide_usd(
     value: Decimal,
     multiplier: Decimal,

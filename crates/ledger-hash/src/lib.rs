@@ -1,18 +1,3 @@
-//! ledger-hash: hashing v1 untuk stream 0 (ledger), sesuai PROJECT_PLAN §5.1–5.2.
-//!
-//! ```text
-//! leaf_hash_n  = keccak256(0x00 || salt_n || canonical_payload_n)
-//! chain_hash_0 = 32 byte nol
-//! chain_hash_n = keccak256(chain_hash_{n-1} || leaf_hash_n)
-//! node         = keccak256(0x01 || left || right)
-//! ```
-//!
-//! Spesifikasi ini BEKU setelah Fase 1: satu byte berubah membuat anchor lama tidak bisa
-//! diverifikasi lagi. Perubahan berarti versi baru, bukan edit di sini.
-//! Kesamaan byte-per-byte dengan oracle Python dijaga oleh `tests/vectors.rs`.
-//!
-//! Crate ini murni: salt acak dibuat oleh pemanggil (lapisan app), bukan di sini.
-
 use ledger_core::{Event, EventType, QUANTITY_DECIMAL_PLACES, USD_DECIMAL_PLACES};
 use rust_decimal::Decimal;
 use serde::Serialize;
@@ -24,7 +9,6 @@ pub type Hash = [u8; 32];
 pub const HASH_VERSION: u32 = 1;
 pub const GENESIS_HASH: Hash = [0; 32];
 
-/// Awalan pembeda leaf dan node, supaya leaf tidak bisa disamarkan sebagai node Merkle.
 const LEAF_PREFIX: u8 = 0x00;
 const NODE_PREFIX: u8 = 0x01;
 const TIMESTAMP_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.6fZ";
@@ -52,8 +36,6 @@ pub enum HashError {
     IndexOutOfRange { index: usize, batch_size: usize },
 }
 
-/// Bentuk JSON yang di-hash. Field WAJIB ditulis urut abjad: serde_json menulis field
-/// sesuai urutan deklarasi, dan spesifikasi meminta key terurut.
 #[derive(Serialize)]
 struct CanonicalPayload<'a> {
     amount_usd: String,
@@ -73,12 +55,9 @@ struct CanonicalPayload<'a> {
     v: u32,
 }
 
-/// Bukti Merkle untuk satu leaf dalam batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MerkleProof {
     pub siblings: Vec<Hash>,
-    /// Bit i = 1 bila `siblings[i]` ada di kiri. Level tempat node dinaikkan tanpa
-    /// saudara tidak menghasilkan elemen, jadi bit mengindeks `siblings`, bukan level pohon.
     pub sibling_on_left: u64,
 }
 
@@ -90,8 +69,6 @@ fn keccak256(parts: &[&[u8]]) -> Hash {
     hasher.finalize().into()
 }
 
-/// Decimal sebagai string skala tetap ("5000" -> "5000.00000000").
-/// Menolak negatif, -0, dan desimal berlebih, daripada membulatkan diam-diam.
 fn fixed_scale_decimal(
     seq: u64,
     field: &'static str,
@@ -115,8 +92,6 @@ fn fixed_scale_decimal(
     Ok(scaled.to_string())
 }
 
-/// Payload kanonik satu event: JSON UTF-8, key terurut, tanpa spasi,
-/// non-ASCII tidak di-escape, field kosong ditulis `null`, timestamp UTC mikrodetik.
 pub fn canonical_payload(event: &Event) -> Result<Vec<u8>, HashError> {
     let seq = event.seq;
     let missing = |field: &'static str| HashError::MissingField { seq, field };
@@ -176,7 +151,6 @@ pub fn leaf_hash(salt: &Hash, payload: &[u8]) -> Hash {
     keccak256(&[&[LEAF_PREFIX], salt, payload])
 }
 
-/// Mata rantai: setiap event mengunci seluruh riwayat sebelumnya.
 pub fn chain_hash(previous_chain_hash: &Hash, leaf: &Hash) -> Hash {
     keccak256(&[previous_chain_hash, leaf])
 }
@@ -185,7 +159,6 @@ fn node_hash(left: &Hash, right: &Hash) -> Hash {
     keccak256(&[&[NODE_PREFIX], left, right])
 }
 
-/// Naik satu level pohon. Node ganjil di ujung dinaikkan apa adanya, tidak diduplikasi.
 fn next_level(level: &[Hash]) -> Vec<Hash> {
     level
         .chunks(2)
@@ -197,7 +170,6 @@ fn next_level(level: &[Hash]) -> Vec<Hash> {
         .collect()
 }
 
-/// Root Merkle posisional sebuah batch. Batch satu leaf: root = leaf itu sendiri.
 pub fn merkle_root(leaves: &[Hash]) -> Result<Hash, HashError> {
     let mut level = leaves.to_vec();
     while level.len() > 1 {
@@ -233,9 +205,7 @@ pub fn merkle_proof(leaves: &[Hash], index: usize) -> Result<MerkleProof, HashEr
     Ok(proof)
 }
 
-/// Cek bahwa `leaf` termasuk dalam batch ber-root `root`. Sama dengan `verifyLeaf` di kontrak.
 pub fn verify_proof(leaf: &Hash, proof: &MerkleProof, root: &Hash) -> bool {
-    // Bitmask hanya 64 bit; proof yang lebih panjang pasti palsu.
     if proof.siblings.len() > u64::BITS as usize {
         return false;
     }
