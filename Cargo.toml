@@ -2,6 +2,7 @@
 resolver= "2"
 members = [
     "crates/ledger-core",
+    "crates/ledger-hash",
 ]
 
 [workspace.package]
@@ -20,6 +21,8 @@ uuid = { version = "1.11", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 proptest = "1.6"
 num-bigint = "0.5.1"
+sha3 = "0.12"
+ledger-core = { path = "crates/ledger-core" }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
