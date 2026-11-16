@@ -4,7 +4,7 @@ members = [
     "crates/ledger-core",
     "crates/ledger-hash",
     "crates/ledger-app",
-    "crates/adapter-postgres",
+    "crates/adapter-postgres", "crates/analytics",
 ]
 
 [workspace.package]

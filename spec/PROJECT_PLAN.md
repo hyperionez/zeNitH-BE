@@ -287,10 +287,16 @@ LOSS tanpa catatan tidak bisa dibuat sama sekali, dan setiap `match` atas `Event
 - Koreksi ledger = `REVERSAL` + event baru. Satu event hanya bisa di-reverse sekali. REVERSAL tidak bisa di-reverse.
 - Presisi mengikuti `rust_decimal` (maks 28 digit signifikan): kuantitas `NUMERIC(28,18)`, USD `NUMERIC(28,8)`.
 - Aturan hitung replay (acuan: oracle Python `crypto_analyzer/oracle/ledger.py` di zeNitH-ML):
-  - `amount_usd` BUY/SELL = `quantity × price_usd`. Setiap nilai USD dibulatkan half-even ke 8 desimal dari hasil hitung eksak, sekali per nilai.
+  - `amount_usd` untuk tipe yang menyentuh posisi (BUY, SELL, FIAT_BUY, FIAT_SELL, AIRDROP, COIN_LOSS) = `quantity × price_usd`. Setiap nilai USD dibulatkan half-even ke 8 desimal dari hasil hitung eksak, sekali per nilai.
   - Fee langsung menjadi realized PnL negatif dan tidak masuk cost basis. BUY: kas − (amount + fee). SELL: kas + (amount − fee).
-  - Posisi menyimpan (quantity, cost), bukan harga rata-rata. Cost yang dilepas saat SELL = `cost × qty_jual / qty_pegang` (eksak, lalu dibulatkan); jual habis melepas seluruh cost.
+  - Posisi menyimpan (quantity, cost), bukan harga rata-rata. Cost yang dilepas saat posisi berkurang = `cost × qty_keluar / qty_pegang` (eksak, lalu dibulatkan); melepas semuanya mengambil seluruh cost.
   - DEPOSIT, WITHDRAW, LOSS, PROFIT hanya dalam USD (kas). REVERSAL membuat event sasarannya dianggap tidak pernah terjadi saat replay; REVERSAL yang membuat riwayat mustahil ditolak.
+  - Ledger v2 (`spec/VERSION` = 2, fixture `ledger-v2.json`) menambah empat tipe yang tidak menyentuh kas USDT:
+    - FIAT_BUY, beli koin langsung pakai rupiah: modal + (amount + fee), cost posisi + amount, realized − fee.
+    - FIAT_SELL, jual koin langsung ke rupiah: modal − (amount − fee), cost posisi − cost dilepas, realized + (amount − cost dilepas − fee). Fee tidak boleh melebihi amount.
+    - AIRDROP, koin gratis yang diakui sebagai pendapatan di nilai pasar: cost posisi + amount, realized + amount. Note wajib, fee harus 0.
+    - COIN_LOSS, koin hilang (hack, salah kirim): cost posisi − cost dilepas, realized − cost dilepas; `price_usd` = nilai pasar, hanya informasi. Note wajib, fee harus 0.
+  - Format hashing stream 0 tidak berubah (`hash_version` tetap 1): tipe baru hanya nilai baru di field `type`.
   - Invariant eksak: kas + jumlah cost posisi = modal disetor + realized PnL.
 - Semua akses database lewat trait `LedgerStore`.
 
@@ -300,7 +306,8 @@ LOSS tanpa catatan tidak bisa dibuat sama sekali, dan setiap `match` atas `Event
 CREATE EXTENSION IF NOT EXISTS vector;
 
 CREATE TYPE event_type AS ENUM
-  ('BUY','SELL','DEPOSIT','WITHDRAW','LOSS','PROFIT','REVERSAL');
+  ('BUY','SELL','DEPOSIT','WITHDRAW','LOSS','PROFIT','REVERSAL',
+   'FIAT_BUY','FIAT_SELL','AIRDROP','COIN_LOSS');
 
 CREATE TABLE events (
   seq           BIGINT PRIMARY KEY,                 -- mulai dari 1, gapless
@@ -314,14 +321,14 @@ CREATE TABLE events (
   amount_usd    NUMERIC(28,8) NOT NULL,
   fee_usd       NUMERIC(28,8) NOT NULL DEFAULT 0,
   source        TEXT NOT NULL,                      -- 'manual' | 'bybit' | 'import:<file>' | 'legacy'
-  note          TEXT,                               -- wajib untuk LOSS, PROFIT, REVERSAL
+  note          TEXT,                               -- wajib untuk LOSS, PROFIT, REVERSAL, AIRDROP, COIN_LOSS
   reverses_seq  BIGINT REFERENCES events(seq),
   hash_version  SMALLINT NOT NULL DEFAULT 1,
   salt          BYTEA NOT NULL CHECK (octet_length(salt) = 32),
   leaf_hash     BYTEA NOT NULL CHECK (octet_length(leaf_hash) = 32),
   chain_hash    BYTEA NOT NULL CHECK (octet_length(chain_hash) = 32),
   CHECK ((type = 'REVERSAL') = (reverses_seq IS NOT NULL)),
-  CHECK (type NOT IN ('LOSS','PROFIT','REVERSAL') OR note IS NOT NULL)
+  CHECK (type NOT IN ('LOSS','PROFIT','REVERSAL','AIRDROP','COIN_LOSS') OR note IS NOT NULL)
 );
 
 CREATE UNIQUE INDEX events_reversed_once ON events(reverses_seq)
@@ -482,9 +489,19 @@ Catatan: konfigurasi full-text `'simple'` dipilih karena catatan bercampur Indon
 
 ### 4.6 Migrasi data lama
 
-- Impor riwayat lama sebagai event `source='legacy'`, termasuk baseline era lama sebagai DEPOSIT legacy.
-- Rekomendasi: #194 (LOSS, kelebihan catat) dimigrasikan apa adanya, lalu dikoreksi dengan REVERSAL + LOSS bernilai benar. (Keputusan akhir di tangan saya.)
-- Done: replay dari `events` identik (sampai sen) dengan sistem lama.
+Data lama punya dua era. Era lama (sampai akhir September) mencatat USDT sebagai aset biasa: beli koin dan "SELL USDT" adalah baris terpisah, banyak BUY koin tanpa kaki kas, dan BUY USDT mencampur setoran dengan hasil jual. Era baru (sejak Oktober) memakai `settle_in_usdt`, sehingga kaki kas sudah melekat pada tiap trade.
+
+- Era baru dimigrasikan baris per baris: trade dengan `settle_in_usdt` menjadi BUY/SELL, DEPOSIT dan LOSS apa adanya.
+- Era lama di-replay penuh dengan heuristik pasangan:
+  - Trade koin + baris USDT berlawanan arah (selisih waktu ≤ 1 hari, selisih nilai ≤ 1%) digabung menjadi satu BUY/SELL dari kas.
+  - BUY koin tanpa pasangan menjadi FIAT_BUY; SELL koin tanpa pasangan menjadi FIAT_SELL.
+  - BUY USDT sisa menjadi DEPOSIT; SELL USDT sisa menjadi WITHDRAW.
+  - Dalam timestamp yang sama, arus masuk diurutkan sebelum arus keluar, supaya kas tidak minus karena urutan backfill.
+  - Salah pasang saling meniadakan di saldo akhir (FIAT_BUY + WITHDRAW setara BUY dari kas); yang menggelembung hanya arus modal kotor.
+- Semua event hasil migrasi memakai `source='legacy'`, dan note-nya menyebut aturan heuristik yang menghasilkannya. Migrasi menghasilkan laporan: jumlah baris per aturan dan perbandingan modal hasil replay dengan `capital_baseline` buku lama.
+- Selisih kas hasil replay terhadap saldo USDT buku lama dicatat sebagai satu event LOSS/PROFIT legacy eksplisit dengan note "selisih rekonsiliasi era lama", bukan diserap ke modal.
+- #194 (LOSS, kelebihan catat) dimigrasikan apa adanya, lalu dikoreksi dengan REVERSAL + LOSS bernilai benar.
+- Done: posisi (quantity, cost), realized PnL, dan kas hasil replay `events` identik (sampai sen) dengan sistem lama setelah event rekonsiliasi; selisih modal terhadap `capital_baseline` dijelaskan di laporan migrasi.
 
 ---
 
