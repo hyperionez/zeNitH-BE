@@ -36,6 +36,7 @@ fn total_return_compounds_instead_of_summing() {
 
 #[test]
 fn annualized_return_scales_to_a_year_of_days() {
+    assert!(annualized_return(&[-0.10]).is_some());
     let expected = 1.033923_f64.powf(365.0 / 4.0) - 1.0;
     assert_close(annualized_return(&SAMPLE_RETURNS).unwrap(), expected);
 }
