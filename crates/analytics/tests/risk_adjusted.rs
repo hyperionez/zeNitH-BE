@@ -4,7 +4,9 @@ const SAMPLE_RETURNS: [f64; 4] = [0.10, -0.05, 0.02, -0.03];
 const TREASURY_BILL_RATE: f64 = 0.0365;
 
 fn assert_close(actual: Option<f64>, expected: f64) {
-    let actual = actual.expect("expected a defined ratio");
+    let Some(actual) = actual else {
+        panic!("expected {expected}, got None");
+    };
     let tolerance = 1e-9 * expected.abs().max(1.0);
     assert!(
         (actual - expected).abs() <= tolerance,
