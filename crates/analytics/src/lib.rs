@@ -103,7 +103,7 @@ pub fn calmar_ratio(daily_returns: &[f64]) -> Option<f64> {
     Some(annualized_return / max_dd_abs)
 }
 
-pub fn drawdown_excess_return(daily_returns: &[f64], daily_risk_free : f64) -> Vec<f64> {
+pub fn drawdown_excess_return(daily_returns: &[f64], daily_risk_free: f64) -> Vec<f64> {
     let mut loss_record: Vec<f64> = Vec::new();
     for record in daily_returns.iter().copied() {
         if (record - daily_risk_free) < 0.0 {
@@ -116,7 +116,9 @@ pub fn drawdown_excess_return(daily_returns: &[f64], daily_risk_free : f64) -> V
 }
 
 fn mean(values: &[f64]) -> Option<f64> {
-    if values.is_empty() {return None;}
+    if values.is_empty() {
+        return None;
+    }
     let total = summarize_return(values);
     Some(total / values.len() as f64)
 }
