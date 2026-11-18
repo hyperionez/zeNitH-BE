@@ -1,166 +1,144 @@
-use std::ops::Mul;
-
 pub const PERIODS_PER_YEAR: f64 = 365.0;
 
-pub fn equity_curve(daily_returns: &[f64]) -> Vec<f64> {
-    let mut arr = Vec::new();
-    let mut curr = 1.0;
-    arr.push(curr);
-    for d_return in daily_returns {
-        curr *= 1.0 + d_return;
-        arr.push(curr);
-    }
-    arr
-}
+const TAIL_PROBABILITY: f64 = 0.05;
 
-pub fn summarize_return(daily_returns: &[f64]) -> f64 {
-    daily_returns
-        .iter()
-        .copied()
-        .reduce(|prev, next| prev + next)
-        .unwrap_or(0.0)
+pub fn equity_curve(daily_returns: &[f64]) -> Vec<f64> {
+    let mut curve = Vec::new();
+    let mut equity = 1.0;
+    curve.push(equity);
+    for daily_return in daily_returns {
+        equity *= 1.0 + daily_return;
+        curve.push(equity);
+    }
+    curve
 }
 
 pub fn total_return(daily_returns: &[f64]) -> f64 {
-    let final_equity = equity_curve(daily_returns)
-        .iter()
-        .copied()
-        .last()
-        .unwrap_or(0.0);
+    let final_equity = equity_curve(daily_returns).last().copied().unwrap_or(0.0);
     final_equity - 1.0
 }
 
 pub fn annualized_return(daily_returns: &[f64]) -> Option<f64> {
     if daily_returns.is_empty() {
         return None;
-    };
-    let total = total_return(daily_returns);
-    let ending_equity = total + 1.0;
+    }
+    let ending_equity = total_return(daily_returns) + 1.0;
     if ending_equity <= 0.0 {
         return None;
-    };
-
-    let days = daily_returns.len();
-
-    Some(ending_equity.powf(PERIODS_PER_YEAR / days as f64) - 1.0)
-}
-pub fn annualized_volatility(daily_return: &[f64]) -> Option<f64> {
-    let std_dev_daily = sample_standard_deviation(daily_return)?;
-    Some(std_dev_daily.mul(PERIODS_PER_YEAR.sqrt()))
-}
-
-pub fn max_drawdown(daily_return: &[f64]) -> f64 {
-    let daily = equity_curve(daily_return);
-    let mut top = 1.0;
-    let mut max_dd = 0.0;
-    for d in daily {
-        if d > top {
-            top = d
-        };
-        let dd = (d - top) / top;
-        if dd < max_dd {
-            max_dd = dd
-        };
     }
-    max_dd
+    let days = daily_returns.len() as f64;
+    Some(ending_equity.powf(PERIODS_PER_YEAR / days) - 1.0)
 }
 
-pub fn sharpe_ratio(daily_returns: &[f64], annual_risk_free: f64) -> Option<f64> {
-    if daily_returns.len() < 2 {
+pub fn annualized_volatility(daily_returns: &[f64]) -> Option<f64> {
+    let daily_volatility = sample_standard_deviation(daily_returns)?;
+    Some(daily_volatility * PERIODS_PER_YEAR.sqrt())
+}
+
+pub fn max_drawdown(daily_returns: &[f64]) -> f64 {
+    let curve = equity_curve(daily_returns);
+    let mut peak = 1.0;
+    let mut deepest_drawdown = 0.0;
+    for equity in curve {
+        if equity > peak {
+            peak = equity;
+        }
+        let drawdown = (equity - peak) / peak;
+        if drawdown < deepest_drawdown {
+            deepest_drawdown = drawdown;
+        }
+    }
+    deepest_drawdown
+}
+
+pub fn sharpe_ratio(daily_returns: &[f64], annual_risk_free_rate: f64) -> Option<f64> {
+    let daily_risk_free_rate = annual_risk_free_rate / PERIODS_PER_YEAR;
+    let mean_daily_return = mean(daily_returns)?;
+    let daily_volatility = sample_standard_deviation(daily_returns)?;
+    if daily_volatility == 0.0 {
         return None;
     }
-    let daily_risk_free = annual_risk_free / PERIODS_PER_YEAR;
-    let mean_return_daily = mean(daily_returns)?;
-    let std_dev_daily = sample_standard_deviation(daily_returns)?;
-    if std_dev_daily == 0.0 {
-        return None;
-    }
-    let sharpe_daily = (mean_return_daily - daily_risk_free) / std_dev_daily;
-    Some(sharpe_daily * PERIODS_PER_YEAR.sqrt())
+    let daily_sharpe = (mean_daily_return - daily_risk_free_rate) / daily_volatility;
+    Some(daily_sharpe * PERIODS_PER_YEAR.sqrt())
 }
 
-pub fn sortino_ratio(daily_returns: &[f64], annual_risk_free: f64) -> Option<f64> {
+pub fn sortino_ratio(daily_returns: &[f64], annual_risk_free_rate: f64) -> Option<f64> {
     if daily_returns.is_empty() {
         return None;
     }
-    let daily_risk_free = annual_risk_free / PERIODS_PER_YEAR;
-    let loss_record = drawdown_excess_return(daily_returns, daily_risk_free);
-    let mean_return_daily = mean(daily_returns)?;
-    let std_dev_sortino = sortino_deviation(&loss_record)?;
-    if std_dev_sortino == 0.0 {
+    let daily_risk_free_rate = annual_risk_free_rate / PERIODS_PER_YEAR;
+    let shortfalls = downside_excess_returns(daily_returns, daily_risk_free_rate);
+    let mean_daily_return = mean(daily_returns)?;
+    let daily_downside_deviation = downside_deviation(&shortfalls)?;
+    if daily_downside_deviation == 0.0 {
         return None;
     }
-    let sortino_daily = (mean_return_daily - daily_risk_free) / std_dev_sortino;
-    Some(sortino_daily * PERIODS_PER_YEAR.sqrt())
+    let daily_sortino = (mean_daily_return - daily_risk_free_rate) / daily_downside_deviation;
+    Some(daily_sortino * PERIODS_PER_YEAR.sqrt())
 }
 
 pub fn calmar_ratio(daily_returns: &[f64]) -> Option<f64> {
     let annualized_return = annualized_return(daily_returns)?;
-    let max_dd_abs = max_drawdown(daily_returns).abs();
-    if max_dd_abs == 0.0 {
+    let drawdown_magnitude = max_drawdown(daily_returns).abs();
+    if drawdown_magnitude == 0.0 {
         return None;
     }
-    Some(annualized_return / max_dd_abs)
-}
-
-pub fn drawdown_excess_return(daily_returns: &[f64], daily_risk_free: f64) -> Vec<f64> {
-    let mut loss_record: Vec<f64> = Vec::new();
-    for record in daily_returns.iter().copied() {
-        if (record - daily_risk_free) < 0.0 {
-            loss_record.push(record - daily_risk_free);
-        } else {
-            loss_record.push(0.0);
-        }
-    }
-    loss_record
+    Some(annualized_return / drawdown_magnitude)
 }
 
 pub fn value_at_risk(daily_returns: &[f64]) -> Option<f64> {
-    Some(quantile(daily_returns, 0.05)?.mul(-1.0))
+    Some(-quantile(daily_returns, TAIL_PROBABILITY)?)
 }
 
 pub fn conditional_value_at_risk(daily_returns: &[f64]) -> Option<f64> {
-    let value_at_risk = quantile(daily_returns, 0.05)?;
+    let cutoff = quantile(daily_returns, TAIL_PROBABILITY)?;
     let tail_returns: Vec<f64> = daily_returns
         .iter()
         .copied()
-        .filter(|&daily_return| daily_return <= value_at_risk)
+        .filter(|&daily_return| daily_return <= cutoff)
         .collect();
     Some(-mean(&tail_returns)?)
 }
 
 pub fn best_day(daily_returns: &[f64]) -> Option<f64> {
-    if daily_returns.is_empty() {
-        return None;
-    }
-    let mut sorted_daily_returns = daily_returns.to_vec();
-    sorted_daily_returns.sort_by(f64::total_cmp);
-    sorted_daily_returns.last().copied()
+    daily_returns.iter().copied().reduce(f64::max)
 }
 
 pub fn worst_day(daily_returns: &[f64]) -> Option<f64> {
-    if daily_returns.is_empty() {
-        return None;
-    }
-    let mut sorted_daily_returns = daily_returns.to_vec();
-    sorted_daily_returns.sort_by(f64::total_cmp);
-    sorted_daily_returns.first().copied()
+    daily_returns.iter().copied().reduce(f64::min)
 }
 
 pub fn positive_day_ratio(daily_returns: &[f64]) -> Option<f64> {
     if daily_returns.is_empty() {
         return None;
     }
-    let positive = daily_returns.iter().copied().filter(|&x| x > 0.0).count();
-    Some(positive as f64 / daily_returns.len() as f64)
+    let positive_days = daily_returns
+        .iter()
+        .copied()
+        .filter(|&daily_return| daily_return > 0.0)
+        .count();
+    Some(positive_days as f64 / daily_returns.len() as f64)
+}
+
+fn downside_excess_returns(daily_returns: &[f64], target_return: f64) -> Vec<f64> {
+    daily_returns
+        .iter()
+        .map(|daily_return| {
+            let excess_return = daily_return - target_return;
+            if excess_return < 0.0 {
+                excess_return
+            } else {
+                0.0
+            }
+        })
+        .collect()
 }
 
 fn mean(values: &[f64]) -> Option<f64> {
     if values.is_empty() {
         return None;
     }
-    let total = summarize_return(values);
-    Some(total / values.len() as f64)
+    Some(values.iter().sum::<f64>() / values.len() as f64)
 }
 
 fn sample_standard_deviation(values: &[f64]) -> Option<f64> {
@@ -169,48 +147,31 @@ fn sample_standard_deviation(values: &[f64]) -> Option<f64> {
         return None;
     }
     let mean_value = mean(values)?;
-    let arr: Vec<f64> = values.iter().copied().map(|v| v - mean_value).collect();
-    let mut sum_quad = 0.0;
-    for val in arr {
-        sum_quad += val.powf(2.0);
-    }
-    let varians_sample = sum_quad / (n - 1.0);
-    let std_dev_daily = varians_sample.sqrt();
-    Some(std_dev_daily)
+    let sum_of_squared_deviations: f64 = values
+        .iter()
+        .map(|value| (value - mean_value).powf(2.0))
+        .sum();
+    let sample_variance = sum_of_squared_deviations / (n - 1.0);
+    Some(sample_variance.sqrt())
 }
 
-fn sortino_deviation(values: &[f64]) -> Option<f64> {
-    let n = values.len() as f64;
-    if n < 1.0 {
+fn downside_deviation(shortfalls: &[f64]) -> Option<f64> {
+    if shortfalls.is_empty() {
         return None;
     }
-    let mut sum_quad = 0.0;
-    for val in values.iter().copied() {
-        sum_quad += val.powf(2.0);
-    }
-    let varians_sample = sum_quad / n;
-    let std_dev_daily = varians_sample.sqrt();
-    Some(std_dev_daily)
+    let sum_of_squares: f64 = shortfalls.iter().map(|shortfall| shortfall.powf(2.0)).sum();
+    let mean_squared_shortfall = sum_of_squares / shortfalls.len() as f64;
+    Some(mean_squared_shortfall.sqrt())
 }
 
 fn quantile(values: &[f64], probability: f64) -> Option<f64> {
-    if values.is_empty() {
-        return None;
-    }
-    let n = values.len();
-    let mut values = values.to_vec();
-    values.sort_by(f64::total_cmp);
-    let position = (&n - 1) as f64 * probability;
-    let lower_bound_index = position.floor() as usize;
-    let upper_bound_index = if (&n - 1) <= lower_bound_index + 1 {
-        n - 1
-    } else {
-        lower_bound_index + 1
-    };
-    let decimal = position.fract();
-    let bound = values.get(lower_bound_index).copied()?
-        + (decimal
-            * (values.get(upper_bound_index).copied()?
-                - values.get(lower_bound_index).copied()?));
-    Some(bound)
+    let mut sorted_values = values.to_vec();
+    sorted_values.sort_by(f64::total_cmp);
+    let last_index = sorted_values.len().checked_sub(1)?;
+    let position = last_index as f64 * probability;
+    let lower_index = position.floor() as usize;
+    let upper_index = (lower_index + 1).min(last_index);
+    let lower_value = sorted_values[lower_index];
+    let upper_value = sorted_values[upper_index];
+    Some(lower_value + position.fract() * (upper_value - lower_value))
 }
