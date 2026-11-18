@@ -5436,6 +5436,72 @@
    "expected": 2.5000000000000004
   },
   {
+   "name": "near-zero-variance/portfolio_returns",
+   "function": "portfolio_returns",
+   "inputs": {
+    "asset_returns": [
+     [
+      0.02,
+      -0.04
+     ],
+     [
+      0.02,
+      0.16
+     ]
+    ],
+    "weights": [
+     0.7,
+     0.3
+    ]
+   },
+   "expected": [
+    0.019999999999999997,
+    0.020000000000000004
+   ]
+  },
+  {
+   "name": "near-zero-variance/risk_contributions",
+   "function": "risk_contributions",
+   "inputs": {
+    "asset_returns": [
+     [
+      0.02,
+      -0.04
+     ],
+     [
+      0.02,
+      0.16
+     ]
+    ],
+    "weights": [
+     0.7,
+     0.3
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "near-zero-variance/diversification_ratio",
+   "function": "diversification_ratio",
+   "inputs": {
+    "asset_returns": [
+     [
+      0.02,
+      -0.04
+     ],
+     [
+      0.02,
+      0.16
+     ]
+    ],
+    "weights": [
+     0.7,
+     0.3
+    ]
+   },
+   "expected": null
+  },
+  {
    "name": "three-positions/herfindahl_index",
    "function": "herfindahl_index",
    "inputs": {

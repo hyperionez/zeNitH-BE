@@ -130,7 +130,7 @@ fn analytics_match_python_oracle() {
     assert_eq!(fixture["version"].as_u64(), Some(1));
     assert_eq!(fixture["periods_per_year"].as_f64(), Some(PERIODS_PER_YEAR));
     let cases = fixture["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 211);
+    assert_eq!(cases.len(), 214);
 
     for case in cases {
         check_case(case);
