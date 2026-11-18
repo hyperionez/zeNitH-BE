@@ -1,4 +1,4 @@
-use std::ops::Mul;
+use std::ops::{Mul, Sub};
 
 pub const PERIODS_PER_YEAR: f64 = 365.0;
 
@@ -113,6 +113,33 @@ pub fn drawdown_excess_return(daily_returns: &[f64], daily_risk_free: f64) -> Ve
         }
     }
     loss_record
+}
+
+pub fn value_at_risk(daily_returns: &[f64]) -> Option<f64>{
+    if daily_returns.is_empty() {return None;}
+    let n = daily_returns.len() as f64;
+    let position = (n - 1.0) * 0.05;
+    let front_integer = position.floor() as usize;
+    let decimal = position.sub(front_integer as f64);
+    let mut sorted_daily_returns : Vec<f64> = daily_returns.to_vec();
+    sorted_daily_returns.sort_by(f64::total_cmp);
+    let first_fraction = sorted_daily_returns.get(front_integer).copied()?;
+    let second_fraction = decimal * (sorted_daily_returns.get(front_integer).copied()? 
+        - sorted_daily_returns.get(front_integer + 1).copied()?);
+    Some((first_fraction - second_fraction).abs())
+}
+
+pub fn conditional_value_at_risk(daily_returns: &[f64]) -> Option<f64>{
+    if daily_returns.is_empty() { return None };
+    let n = daily_returns.len() as f64;
+    let mut position = ((n - 1.0) * 0.05 ).floor() as usize;
+    let mut sorted_daily_returns = daily_returns.to_vec();
+    sorted_daily_returns.sort_by(f64::total_cmp);
+    let value_at_risk = value_at_risk(daily_returns)?;
+    while position > 0 && sorted_daily_returns.get(position).copied()? < value_at_risk {
+        position -= 1
+    }
+    Some(sorted_daily_returns.get(position).copied()?)
 }
 
 fn mean(values: &[f64]) -> Option<f64> {
