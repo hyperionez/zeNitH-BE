@@ -1,4 +1,4 @@
-use std::ops::{Mul, Sub};
+use std::ops::Mul;
 
 pub const PERIODS_PER_YEAR: f64 = 365.0;
 
@@ -200,10 +200,10 @@ fn quantile(values: &[f64], probability: f64) -> Option<f64> {
     let n = values.len();
     let mut values = values.to_vec();
     values.sort_by(f64::total_cmp);
-    let position = (&n - 1) as f64 * &probability;
+    let position = (&n - 1) as f64 * probability;
     let lower_bound_index = position.floor() as usize;
     let upper_bound_index = if (&n - 1) <= lower_bound_index + 1 {
-        n - 1 as usize
+        n - 1
     } else {
         lower_bound_index + 1
     };

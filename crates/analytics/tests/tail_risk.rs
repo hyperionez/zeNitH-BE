@@ -82,3 +82,11 @@ fn tail_metrics_are_undefined_without_data() {
     assert_eq!(worst_day(&[]), None);
     assert_eq!(positive_day_ratio(&[]), None);
 }
+
+#[test]
+fn conditional_value_at_risk_averages_every_day_beyond_the_cutoff() {
+    let mut returns = vec![-0.08, -0.04, -0.03];
+    returns.extend([0.01; 27]);
+    assert_close(value_at_risk(&returns), 0.0355);
+    assert_close(conditional_value_at_risk(&returns), 0.06);
+}
