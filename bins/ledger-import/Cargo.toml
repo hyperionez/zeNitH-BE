@@ -1,0 +1,24 @@
+[package]
+name = "ledger-import"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+adapter-postgres.workspace = true
+ledger-app.workspace = true
+ledger-core.workspace = true
+chrono.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+sqlx.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
