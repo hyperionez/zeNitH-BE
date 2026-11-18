@@ -115,31 +115,44 @@ pub fn drawdown_excess_return(daily_returns: &[f64], daily_risk_free: f64) -> Ve
     loss_record
 }
 
-pub fn value_at_risk(daily_returns: &[f64]) -> Option<f64>{
-    if daily_returns.is_empty() {return None;}
-    let n = daily_returns.len() as f64;
-    let position = (n - 1.0) * 0.05;
-    let front_integer = position.floor() as usize;
-    let decimal = position.sub(front_integer as f64);
-    let mut sorted_daily_returns : Vec<f64> = daily_returns.to_vec();
-    sorted_daily_returns.sort_by(f64::total_cmp);
-    let first_fraction = sorted_daily_returns.get(front_integer).copied()?;
-    let second_fraction = decimal * (sorted_daily_returns.get(front_integer).copied()? 
-        - sorted_daily_returns.get(front_integer + 1).copied()?);
-    Some((first_fraction - second_fraction).abs())
+pub fn value_at_risk(daily_returns: &[f64]) -> Option<f64> {
+    Some(quantile(daily_returns, 0.05)?.mul(-1.0))
 }
 
-pub fn conditional_value_at_risk(daily_returns: &[f64]) -> Option<f64>{
-    if daily_returns.is_empty() { return None };
-    let n = daily_returns.len() as f64;
-    let mut position = ((n - 1.0) * 0.05 ).floor() as usize;
+pub fn conditional_value_at_risk(daily_returns: &[f64]) -> Option<f64> {
+    let value_at_risk = quantile(daily_returns, 0.05)?;
+    let tail_returns: Vec<f64> = daily_returns
+        .iter()
+        .copied()
+        .filter(|&daily_return| daily_return <= value_at_risk)
+        .collect();
+    Some(-mean(&tail_returns)?)
+}
+
+pub fn best_day(daily_returns: &[f64]) -> Option<f64> {
+    if daily_returns.is_empty() {
+        return None;
+    }
     let mut sorted_daily_returns = daily_returns.to_vec();
     sorted_daily_returns.sort_by(f64::total_cmp);
-    let value_at_risk = value_at_risk(daily_returns)?;
-    while position > 0 && sorted_daily_returns.get(position).copied()? < value_at_risk {
-        position -= 1
+    sorted_daily_returns.last().copied()
+}
+
+pub fn worst_day(daily_returns: &[f64]) -> Option<f64> {
+    if daily_returns.is_empty() {
+        return None;
     }
-    Some(sorted_daily_returns.get(position).copied()?)
+    let mut sorted_daily_returns = daily_returns.to_vec();
+    sorted_daily_returns.sort_by(f64::total_cmp);
+    sorted_daily_returns.first().copied()
+}
+
+pub fn positive_day_ratio(daily_returns: &[f64]) -> Option<f64> {
+    if daily_returns.is_empty() {
+        return None;
+    }
+    let positive = daily_returns.iter().copied().filter(|&x| x > 0.0).count();
+    Some(positive as f64 / daily_returns.len() as f64)
 }
 
 fn mean(values: &[f64]) -> Option<f64> {
@@ -178,4 +191,26 @@ fn sortino_deviation(values: &[f64]) -> Option<f64> {
     let varians_sample = sum_quad / n;
     let std_dev_daily = varians_sample.sqrt();
     Some(std_dev_daily)
+}
+
+fn quantile(values: &[f64], probability: f64) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    let n = values.len();
+    let mut values = values.to_vec();
+    values.sort_by(f64::total_cmp);
+    let position = (&n - 1) as f64 * &probability;
+    let lower_bound_index = position.floor() as usize;
+    let upper_bound_index = if (&n - 1) <= lower_bound_index + 1 {
+        n - 1 as usize
+    } else {
+        lower_bound_index + 1
+    };
+    let decimal = position.fract();
+    let bound = values.get(lower_bound_index).copied()?
+        + (decimal
+            * (values.get(upper_bound_index).copied()?
+                - values.get(lower_bound_index).copied()?));
+    Some(bound)
 }
