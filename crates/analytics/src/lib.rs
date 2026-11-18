@@ -175,6 +175,83 @@ pub fn treynor_ratio(
     Some((annualized_return(daily_returns)? - annual_risk_free_rate) / beta)
 }
 
+pub fn portfolio_returns(asset_returns: &[Vec<f64>], weights: &[f64]) -> Option<Vec<f64>> {
+    let day_count = common_day_count(asset_returns, weights)?;
+    Some(
+        (0..day_count)
+            .map(|day| {
+                asset_returns
+                    .iter()
+                    .zip(weights)
+                    .map(|(asset, weight)| weight * asset[day])
+                    .sum()
+            })
+            .collect(),
+    )
+}
+
+pub fn risk_contributions(asset_returns: &[Vec<f64>], weights: &[f64]) -> Option<Vec<f64>> {
+    let portfolio = portfolio_returns(asset_returns, weights)?;
+    let portfolio_variance = sample_covariance(&portfolio, &portfolio)?;
+    if portfolio_variance <= 0.0 {
+        return None;
+    }
+    asset_returns
+        .iter()
+        .zip(weights)
+        .map(|(asset, weight)| {
+            Some(weight * sample_covariance(asset, &portfolio)? / portfolio_variance)
+        })
+        .collect()
+}
+
+pub fn diversification_ratio(asset_returns: &[Vec<f64>], weights: &[f64]) -> Option<f64> {
+    let portfolio = portfolio_returns(asset_returns, weights)?;
+    let portfolio_volatility = sample_standard_deviation(&portfolio)?;
+    if portfolio_volatility <= 0.0 {
+        return None;
+    }
+    let weighted_asset_volatility = asset_returns
+        .iter()
+        .zip(weights)
+        .map(|(asset, weight)| Some(weight * sample_standard_deviation(asset)?))
+        .sum::<Option<f64>>()?;
+    Some(weighted_asset_volatility / portfolio_volatility)
+}
+
+pub fn herfindahl_index(weights: &[f64]) -> f64 {
+    positive_weights(weights)
+        .map(|weight| weight * weight)
+        .sum()
+}
+
+pub fn effective_position_count(weights: &[f64]) -> Option<f64> {
+    let herfindahl_index = herfindahl_index(weights);
+    if herfindahl_index <= 0.0 {
+        return None;
+    }
+    Some(1.0 / herfindahl_index)
+}
+
+pub fn largest_weight(weights: &[f64]) -> Option<f64> {
+    positive_weights(weights).reduce(f64::max)
+}
+
+fn common_day_count(asset_returns: &[Vec<f64>], weights: &[f64]) -> Option<usize> {
+    if asset_returns.len() != weights.len() {
+        return None;
+    }
+    let day_count = asset_returns.first()?.len();
+    if asset_returns.iter().any(|asset| asset.len() != day_count) {
+        return None;
+    }
+    Some(day_count)
+}
+
+fn positive_weights(weights: &[f64]) -> impl Iterator<Item = f64> + '_ {
+    weights.iter().copied().filter(|&weight| weight > 0.0)
+}
+
 fn active_returns(daily_returns: &[f64], benchmark_returns: &[f64]) -> Option<Vec<f64>> {
     if daily_returns.len() != benchmark_returns.len() {
         return None;
