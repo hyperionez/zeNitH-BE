@@ -9,6 +9,8 @@ const USDT_RETURNS: [f64; 4] = [0.0; 4];
 const MAIN_WEIGHTS: [f64; 3] = [0.5, 0.3, 0.2];
 const HEDGE_LONG_RETURNS: [f64; 4] = [0.02, -0.02, 0.02, -0.02];
 const HEDGE_SHORT_RETURNS: [f64; 4] = [-0.02, 0.02, -0.02, 0.02];
+const NEAR_ZERO_VARIANCE_FIRST_RETURNS: [f64; 2] = [0.02, -0.04];
+const NEAR_ZERO_VARIANCE_SECOND_RETURNS: [f64; 2] = [0.02, 0.16];
 
 fn main_asset_returns() -> Vec<Vec<f64>> {
     vec![
@@ -102,6 +104,20 @@ fn perfectly_hedged_portfolio_has_undefined_risk_split_and_diversification() {
         portfolio_returns(&asset_returns, &weights),
         Some(vec![0.0; 4])
     );
+    assert_eq!(risk_contributions(&asset_returns, &weights), None);
+    assert_eq!(diversification_ratio(&asset_returns, &weights), None);
+}
+
+#[test]
+fn near_zero_portfolio_variance_counts_as_zero() {
+    let asset_returns = vec![
+        NEAR_ZERO_VARIANCE_FIRST_RETURNS.to_vec(),
+        NEAR_ZERO_VARIANCE_SECOND_RETURNS.to_vec(),
+    ];
+    let weights = [0.7, 0.3];
+    let portfolio = portfolio_returns(&asset_returns, &weights).unwrap();
+    assert_ne!(portfolio[0], portfolio[1]);
+    assert!((portfolio[0] - portfolio[1]).abs() < 1e-15);
     assert_eq!(risk_contributions(&asset_returns, &weights), None);
     assert_eq!(diversification_ratio(&asset_returns, &weights), None);
 }

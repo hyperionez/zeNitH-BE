@@ -1,6 +1,7 @@
 pub const PERIODS_PER_YEAR: f64 = 365.0;
 
 const TAIL_PROBABILITY: f64 = 0.05;
+const VARIANCE_FLOOR_RATIO: f64 = 1e-12;
 
 pub fn equity_curve(daily_returns: &[f64]) -> Vec<f64> {
     let mut curve = Vec::new();
@@ -193,7 +194,7 @@ pub fn portfolio_returns(asset_returns: &[Vec<f64>], weights: &[f64]) -> Option<
 pub fn risk_contributions(asset_returns: &[Vec<f64>], weights: &[f64]) -> Option<Vec<f64>> {
     let portfolio = portfolio_returns(asset_returns, weights)?;
     let portfolio_variance = sample_covariance(&portfolio, &portfolio)?;
-    if portfolio_variance <= 0.0 {
+    if portfolio_variance_is_negligible(asset_returns, weights, portfolio_variance)? {
         return None;
     }
     asset_returns
@@ -208,7 +209,7 @@ pub fn risk_contributions(asset_returns: &[Vec<f64>], weights: &[f64]) -> Option
 pub fn diversification_ratio(asset_returns: &[Vec<f64>], weights: &[f64]) -> Option<f64> {
     let portfolio = portfolio_returns(asset_returns, weights)?;
     let portfolio_volatility = sample_standard_deviation(&portfolio)?;
-    if portfolio_volatility <= 0.0 {
+    if portfolio_variance_is_negligible(asset_returns, weights, portfolio_volatility.powi(2))? {
         return None;
     }
     let weighted_asset_volatility = asset_returns
@@ -246,6 +247,19 @@ fn common_day_count(asset_returns: &[Vec<f64>], weights: &[f64]) -> Option<usize
         return None;
     }
     Some(day_count)
+}
+
+fn portfolio_variance_is_negligible(
+    asset_returns: &[Vec<f64>],
+    weights: &[f64],
+    portfolio_variance: f64,
+) -> Option<bool> {
+    let undiversified_volatility = asset_returns
+        .iter()
+        .zip(weights)
+        .map(|(asset, weight)| Some(weight.abs() * sample_standard_deviation(asset)?))
+        .sum::<Option<f64>>()?;
+    Some(portfolio_variance <= VARIANCE_FLOOR_RATIO * undiversified_volatility.powi(2))
 }
 
 fn positive_weights(weights: &[f64]) -> impl Iterator<Item = f64> + '_ {
