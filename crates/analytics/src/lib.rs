@@ -120,6 +120,88 @@ pub fn positive_day_ratio(daily_returns: &[f64]) -> Option<f64> {
     Some(positive_days as f64 / daily_returns.len() as f64)
 }
 
+pub fn beta(daily_returns: &[f64], benchmark_returns: &[f64]) -> Option<f64> {
+    let benchmark_variance = sample_covariance(benchmark_returns, benchmark_returns)?;
+    if benchmark_variance <= 0.0 {
+        return None;
+    }
+    Some(sample_covariance(daily_returns, benchmark_returns)? / benchmark_variance)
+}
+
+pub fn correlation(daily_returns: &[f64], benchmark_returns: &[f64]) -> Option<f64> {
+    let covariance = sample_covariance(daily_returns, benchmark_returns)?;
+    let portfolio_volatility = sample_standard_deviation(daily_returns)?;
+    let benchmark_volatility = sample_standard_deviation(benchmark_returns)?;
+    if portfolio_volatility == 0.0 || benchmark_volatility == 0.0 {
+        return None;
+    }
+    Some(covariance / (portfolio_volatility * benchmark_volatility))
+}
+
+pub fn jensen_alpha(
+    daily_returns: &[f64],
+    benchmark_returns: &[f64],
+    annual_risk_free_rate: f64,
+) -> Option<f64> {
+    let beta = beta(daily_returns, benchmark_returns)?;
+    let daily_risk_free_rate = annual_risk_free_rate / PERIODS_PER_YEAR;
+    let mean_excess_return = mean(daily_returns)? - daily_risk_free_rate;
+    let mean_benchmark_excess_return = mean(benchmark_returns)? - daily_risk_free_rate;
+    Some((mean_excess_return - beta * mean_benchmark_excess_return) * PERIODS_PER_YEAR)
+}
+
+pub fn tracking_error(daily_returns: &[f64], benchmark_returns: &[f64]) -> Option<f64> {
+    annualized_volatility(&active_returns(daily_returns, benchmark_returns)?)
+}
+
+pub fn information_ratio(daily_returns: &[f64], benchmark_returns: &[f64]) -> Option<f64> {
+    let active_returns = active_returns(daily_returns, benchmark_returns)?;
+    let tracking_error = annualized_volatility(&active_returns)?;
+    if tracking_error <= 0.0 {
+        return None;
+    }
+    Some(mean(&active_returns)? * PERIODS_PER_YEAR / tracking_error)
+}
+
+pub fn treynor_ratio(
+    daily_returns: &[f64],
+    benchmark_returns: &[f64],
+    annual_risk_free_rate: f64,
+) -> Option<f64> {
+    let beta = beta(daily_returns, benchmark_returns)?;
+    if beta <= 0.0 {
+        return None;
+    }
+    Some((annualized_return(daily_returns)? - annual_risk_free_rate) / beta)
+}
+
+fn active_returns(daily_returns: &[f64], benchmark_returns: &[f64]) -> Option<Vec<f64>> {
+    if daily_returns.len() != benchmark_returns.len() {
+        return None;
+    }
+    Some(
+        daily_returns
+            .iter()
+            .zip(benchmark_returns)
+            .map(|(daily_return, benchmark_return)| daily_return - benchmark_return)
+            .collect(),
+    )
+}
+
+fn sample_covariance(left: &[f64], right: &[f64]) -> Option<f64> {
+    if left.len() != right.len() || left.len() < 2 {
+        return None;
+    }
+    let left_mean = mean(left)?;
+    let right_mean = mean(right)?;
+    let sum_of_products: f64 = left
+        .iter()
+        .zip(right)
+        .map(|(left_value, right_value)| (left_value - left_mean) * (right_value - right_mean))
+        .sum();
+    Some(sum_of_products / (left.len() as f64 - 1.0))
+}
+
 fn downside_excess_returns(daily_returns: &[f64], target_return: f64) -> Vec<f64> {
     daily_returns
         .iter()
