@@ -1,5 +1,6 @@
 use analytics::{
-    beta, correlation, information_ratio, jensen_alpha, tracking_error, treynor_ratio,
+    annualized_volatility, beta, correlation, information_ratio, jensen_alpha, tracking_error,
+    treynor_ratio, PERIODS_PER_YEAR,
 };
 
 const PORTFOLIO_RETURNS: [f64; 4] = [0.10, -0.05, 0.02, -0.03];
@@ -148,4 +149,24 @@ fn treynor_ratio_is_undefined_when_portfolio_is_wiped_out() {
         treynor_ratio(&WIPED_OUT_PORTFOLIO_RETURNS, &BENCHMARK_RETURNS, 0.0),
         None
     );
+}
+
+#[test]
+fn covariance_of_a_series_with_itself_is_its_variance() {
+    let benchmark_variance = 0.0011;
+    assert_close(
+        annualized_volatility(&BENCHMARK_RETURNS),
+        (benchmark_variance * PERIODS_PER_YEAR).sqrt(),
+    );
+    assert_close(correlation(&BENCHMARK_RETURNS, &BENCHMARK_RETURNS), 1.0);
+}
+
+#[test]
+fn flat_portfolio_has_zero_beta_and_undefined_correlation() {
+    let portfolio = &FLAT_BENCHMARK_RETURNS;
+    let benchmark = &THREE_DAY_PORTFOLIO_RETURNS;
+    assert_close(beta(portfolio, benchmark), 0.0);
+    assert_eq!(correlation(portfolio, benchmark), None);
+    assert_eq!(treynor_ratio(portfolio, benchmark, 0.0), None);
+    assert_close(jensen_alpha(portfolio, benchmark, 0.0), 91.25);
 }
