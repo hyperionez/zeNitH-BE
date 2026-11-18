@@ -815,6 +815,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ledger-import"
+version = "0.1.0"
+dependencies = [
+ "adapter-postgres",
+ "chrono",
+ "ledger-app",
+ "ledger-core",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"

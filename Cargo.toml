@@ -5,6 +5,7 @@ members = [
     "crates/ledger-hash",
     "crates/ledger-app",
     "crates/adapter-postgres", "crates/analytics",
+    "bins/ledger-import",
 ]
 
 [workspace.package]
@@ -30,6 +31,7 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 ledger-core = { path = "crates/ledger-core" }
 ledger-hash = { path = "crates/ledger-hash" }
 ledger-app = { path = "crates/ledger-app" }
+adapter-postgres = { path = "crates/adapter-postgres" }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
