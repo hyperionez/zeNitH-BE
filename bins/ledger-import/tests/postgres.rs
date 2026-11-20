@@ -128,7 +128,10 @@ async fn import_into_empty_ledger_stores_events_in_order() {
     );
     assert_eq!(stored[11].event.event_type, EventType::Reversal);
     assert_eq!(stored[11].event.reverses_seq, Some(stored[10].event.seq));
-    assert!(verify_history(&store).await.unwrap().is_some());
+    assert!(matches!(
+        verify_history(&store).await.unwrap(),
+        Some((12, _))
+    ));
 
     database.drop_database().await;
 }
