@@ -1,4 +1,7 @@
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use ledger_app::{
@@ -32,8 +35,16 @@ pub struct ImportRecord {
 
 pub type ImportSummary = BTreeMap<String, usize>;
 
+pub const MAX_IMPORT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
 #[derive(Error, Debug)]
 pub enum ImportError {
+    #[error("gagal membaca file: {0}")]
+    ReadFailed(String),
+
+    #[error("file berukuran {size} byte, batasnya {limit} byte")]
+    FileTooLarge { size: u64, limit: u64 },
+
     #[error("file bukan array JSON berisi event: {0}")]
     NotAnArray(String),
 
@@ -54,6 +65,31 @@ pub enum ImportError {
 
     #[error("verifikasi riwayat gagal: {0}")]
     Verification(AppError),
+}
+
+pub fn read_events_file(path: &Path) -> Result<String, ImportError> {
+    let read_failed = |error: std::io::Error| ImportError::ReadFailed(error.to_string());
+    let file = File::open(path).map_err(read_failed)?;
+    let size = file.metadata().map_err(read_failed)?.len();
+    if size > MAX_IMPORT_FILE_BYTES {
+        return Err(ImportError::FileTooLarge {
+            size,
+            limit: MAX_IMPORT_FILE_BYTES,
+        });
+    }
+    let mut json = String::new();
+    let read_bytes = file
+        .take(MAX_IMPORT_FILE_BYTES + 1)
+        .read_to_string(&mut json)
+        .map_err(read_failed)?;
+    let read_bytes = u64::try_from(read_bytes).unwrap_or(u64::MAX);
+    if read_bytes > MAX_IMPORT_FILE_BYTES {
+        return Err(ImportError::FileTooLarge {
+            size: read_bytes,
+            limit: MAX_IMPORT_FILE_BYTES,
+        });
+    }
+    Ok(json)
 }
 
 pub fn parse_events(json: &str) -> Result<Vec<ImportRecord>, ImportError> {
@@ -79,6 +115,12 @@ fn parse_element(index: usize, element: Value) -> Result<ImportRecord, ImportErr
         });
     }
     Ok(record)
+}
+
+pub async fn load_validated_records(path: &Path) -> Result<Vec<ImportRecord>, ImportError> {
+    let records = parse_events(&read_events_file(path)?)?;
+    dry_run(&records).await?;
+    Ok(records)
 }
 
 pub async fn dry_run(records: &[ImportRecord]) -> Result<(), ImportError> {
