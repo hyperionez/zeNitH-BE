@@ -54,6 +54,7 @@ impl LedgerReader for InMemoryLedgerStore {
         filter: &EventFilter,
         page: PageRequest,
     ) -> Result<EventPage, AppError> {
+        filter.validate()?;
         let offset = usize::try_from(page.offset()?).unwrap_or(usize::MAX);
         let rows = usize::try_from(page.size.rows()).unwrap_or(usize::MAX);
         let stored_events = self.locked()?;
