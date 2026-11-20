@@ -153,3 +153,147 @@ proptest! {
         }
     }
 }
+
+fn accepted_history(operations: &[Operation]) -> Vec<(Event, LedgerState)> {
+    let mut accepted: Vec<(Event, LedgerState)> = Vec::new();
+    let mut events: Vec<Event> = Vec::new();
+    for operation in operations {
+        let event = to_event(operation, events.len() as u64 + 1);
+        events.push(event.clone());
+        match replay(&events) {
+            Ok(state) => accepted.push((event, state)),
+            Err(_) => {
+                events.pop();
+            }
+        }
+    }
+    accepted
+}
+
+fn accepted_events(operations: &[Operation]) -> Vec<Event> {
+    accepted_history(operations)
+        .into_iter()
+        .map(|(event, _)| event)
+        .collect()
+}
+
+fn expected_cash_and_capital(events: &[Event]) -> (Decimal, Decimal) {
+    let reversed_seqs: Vec<u64> = events
+        .iter()
+        .filter_map(|event| event.reverses_seq)
+        .collect();
+    let mut cash = Decimal::ZERO;
+    let mut capital = Decimal::ZERO;
+    for event in events
+        .iter()
+        .filter(|event| !reversed_seqs.contains(&event.seq))
+    {
+        let amount = event.amount_usd;
+        let fee = event.fee_usd;
+        match event.event_type {
+            EventType::Deposit => {
+                cash += amount;
+                capital += amount;
+            }
+            EventType::Withdraw => {
+                cash -= amount;
+                capital -= amount;
+            }
+            EventType::Profit => cash += amount,
+            EventType::Loss => cash -= amount,
+            EventType::Buy => cash -= amount + fee,
+            EventType::Sell => cash += amount - fee,
+            EventType::FiatBuy => capital += amount + fee,
+            EventType::FiatSell => capital -= amount - fee,
+            EventType::Airdrop | EventType::CoinLoss | EventType::Reversal => {}
+        }
+    }
+    (cash, capital)
+}
+
+fn without_seq(events: &[Event], removed_seq: u64) -> Vec<Event> {
+    let shift = |seq: u64| if seq > removed_seq { seq - 1 } else { seq };
+    events
+        .iter()
+        .filter(|event| event.seq != removed_seq)
+        .map(|event| Event {
+            seq: shift(event.seq),
+            reverses_seq: event.reverses_seq.map(shift),
+            ..event.clone()
+        })
+        .collect()
+}
+
+fn reversal_of(seq: u64, target_seq: u64) -> Event {
+    Event {
+        note: Some("koreksi uji".to_string()),
+        reverses_seq: Some(target_seq),
+        ..cash_event(seq, EventType::Reversal, Decimal::ZERO)
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn cash_and_capital_follow_the_event_sums(
+        operations in prop::collection::vec(operation_strategy(), 1..40)
+    ) {
+        let events = accepted_events(&operations);
+        let state = replay(&events);
+        prop_assert!(state.is_ok(), "{:?}", state);
+        if let Ok(state) = state {
+            let (cash, capital) = expected_cash_and_capital(&events);
+            prop_assert_eq!(state.cash, cash);
+            prop_assert_eq!(state.capital, capital);
+        }
+    }
+
+    #[test]
+    fn positions_never_go_negative(
+        operations in prop::collection::vec(operation_strategy(), 1..40)
+    ) {
+        for (event, state) in accepted_history(&operations) {
+            for (asset, position) in &state.positions {
+                prop_assert!(
+                    position.quantity > Decimal::ZERO && position.cost >= Decimal::ZERO,
+                    "{} setelah {:?}: {:?}",
+                    asset,
+                    event,
+                    position
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reversal_equals_the_history_without_its_target(
+        operations in prop::collection::vec(operation_strategy(), 1..30),
+        target_pick in any::<prop::sample::Index>()
+    ) {
+        let events = accepted_events(&operations);
+        let reversed_seqs: Vec<u64> = events
+            .iter()
+            .filter_map(|event| event.reverses_seq)
+            .collect();
+        let reversible_seqs: Vec<u64> = events
+            .iter()
+            .filter(|event| {
+                event.event_type != EventType::Reversal && !reversed_seqs.contains(&event.seq)
+            })
+            .map(|event| event.seq)
+            .collect();
+        prop_assume!(!reversible_seqs.is_empty());
+        let target_seq = *target_pick.get(&reversible_seqs);
+
+        let mut with_reversal = events.clone();
+        with_reversal.push(reversal_of(events.len() as u64 + 1, target_seq));
+        let reversed = replay(&with_reversal);
+        let removed = replay(&without_seq(&events, target_seq));
+
+        prop_assert_eq!(reversed.is_ok(), removed.is_ok(), "{:?} vs {:?}", reversed, removed);
+        if let (Ok(reversed_state), Ok(removed_state)) = (reversed, removed) {
+            prop_assert_eq!(reversed_state, removed_state);
+        }
+    }
+}
