@@ -55,6 +55,7 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 name = "analytics"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde_json",
 ]
 
@@ -1124,6 +1125,7 @@ dependencies = [
  "getrandom 0.4.3",
  "ledger-core",
  "ledger-hash",
+ "proptest",
  "rust_decimal",
  "thiserror",
  "tokio",
@@ -1148,12 +1150,15 @@ dependencies = [
 name = "ledger-hash"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "ledger-core",
+ "proptest",
  "rust_decimal",
  "serde",
  "serde_json",
  "sha3",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]
