@@ -4,7 +4,10 @@ use ledger_hash::{canonical_payload, chain_hash, leaf_hash, Hash, GENESIS_HASH};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use crate::{AppError, Clock, EventDraft, LedgerStore, SaltSource, StoredEvent};
+use crate::{
+    AppError, Clock, EventDraft, EventFilter, EventPage, EventView, LedgerReader, LedgerStore,
+    LedgerSummary, PageRequest, PositionView, SaltSource, StoredEvent,
+};
 
 const STORED_TIMESTAMP_SUBSECOND_DIGITS: u16 = 6;
 
@@ -98,6 +101,44 @@ pub async fn reverse_event(
 pub async fn current_state(store: &impl LedgerStore) -> Result<LedgerState, AppError> {
     let stored_events = store.load_all().await?;
     Ok(replay(&ledger_events(&stored_events))?)
+}
+
+pub async fn ledger_summary(store: &impl LedgerStore) -> Result<LedgerSummary, AppError> {
+    let stored_events = store.load_all().await?;
+    let state = replay(&ledger_events(&stored_events))?;
+    Ok(LedgerSummary {
+        cash: state.cash,
+        capital: state.capital,
+        realized_pnl: state.realized_pnl,
+        positions: state
+            .positions
+            .iter()
+            .map(|(asset, position)| PositionView::from_position(asset, position))
+            .collect(),
+        event_count: u64::try_from(stored_events.len()).unwrap_or(u64::MAX),
+        head: stored_events
+            .last()
+            .map(|head_event| (head_event.event.seq, head_event.chain_hash)),
+    })
+}
+
+pub async fn list_events(
+    reader: &impl LedgerReader,
+    filter: &EventFilter,
+    page: PageRequest,
+) -> Result<EventPage, AppError> {
+    reader.query_events(filter, page).await
+}
+
+pub async fn event_detail(reader: &impl LedgerReader, seq: u64) -> Result<EventView, AppError> {
+    reader
+        .find_event(seq)
+        .await?
+        .ok_or(AppError::NotFound { seq })
+}
+
+pub async fn health(reader: &impl LedgerReader) -> Result<(), AppError> {
+    reader.ping().await
 }
 
 pub async fn verify_history(store: &impl LedgerStore) -> Result<Option<Hash>, AppError> {

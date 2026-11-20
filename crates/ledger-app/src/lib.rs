@@ -6,11 +6,20 @@ use ledger_hash::{Hash, HashError};
 use rust_decimal::Decimal;
 use thiserror::Error;
 
+mod in_memory;
+mod query;
 mod system;
 mod use_cases;
 
+pub use in_memory::InMemoryLedgerStore;
+pub use query::{
+    EventFilter, EventPage, EventView, LedgerSummary, PageRequest, PageSize, PositionView,
+};
 pub use system::{OsSaltSource, SystemClock};
-pub use use_cases::{current_state, record_event, reverse_event, verify_history};
+pub use use_cases::{
+    current_state, event_detail, health, ledger_summary, list_events, record_event, reverse_event,
+    verify_history,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredEvent {
@@ -50,6 +59,12 @@ pub enum AppError {
 
     #[error("riwayat rusak di #{seq}: {reason}")]
     Tampered { seq: u64, reason: String },
+
+    #[error("query tidak sah: {0}")]
+    InvalidQuery(String),
+
+    #[error("event #{seq} tidak ditemukan")]
+    NotFound { seq: u64 },
 }
 
 pub trait Clock: Send + Sync {
@@ -69,4 +84,19 @@ pub trait LedgerStore: Send + Sync {
     ) -> impl Future<Output = Result<StoredEvent, AppError>> + Send
     where
         F: FnOnce(&[StoredEvent]) -> Result<StoredEvent, AppError> + Send;
+}
+
+pub trait LedgerReader: Send + Sync {
+    fn ping(&self) -> impl Future<Output = Result<(), AppError>> + Send;
+
+    fn find_event(
+        &self,
+        seq: u64,
+    ) -> impl Future<Output = Result<Option<EventView>, AppError>> + Send;
+
+    fn query_events(
+        &self,
+        filter: &EventFilter,
+        page: PageRequest,
+    ) -> impl Future<Output = Result<EventPage, AppError>> + Send;
 }
