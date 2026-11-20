@@ -20,6 +20,27 @@ pub struct EventFilter {
     pub note_contains: Option<String>,
 }
 
+pub const MAX_FILTER_TEXT_BYTES: usize = 256;
+
+impl EventFilter {
+    pub fn validate(&self) -> Result<(), AppError> {
+        for (field_name, text) in [
+            ("asset", &self.asset),
+            ("note_contains", &self.note_contains),
+        ] {
+            if text
+                .as_deref()
+                .is_some_and(|text| text.len() > MAX_FILTER_TEXT_BYTES)
+            {
+                return Err(AppError::InvalidQuery(format!(
+                    "filter {field_name} melebihi {MAX_FILTER_TEXT_BYTES} byte"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageSize {
     Ten,
@@ -105,4 +126,10 @@ pub struct LedgerSummary {
     pub positions: Vec<PositionView>,
     pub event_count: u64,
     pub head: Option<(u64, Hash)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventPreview {
+    pub before: LedgerSummary,
+    pub after: LedgerSummary,
 }
