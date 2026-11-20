@@ -430,3 +430,38 @@ async fn missing_event_is_not_found_and_health_is_ok() {
     }
     health(&store).await.unwrap();
 }
+
+#[tokio::test]
+async fn oversized_text_filters_are_rejected() {
+    let store = store_with(seed_drafts()).await;
+    let oversized = "x".repeat(10 * 1024);
+    let at_limit = "x".repeat(256);
+
+    for text_filter in [
+        EventFilter {
+            asset: Some(oversized.clone()),
+            ..EventFilter::default()
+        },
+        EventFilter {
+            note_contains: Some(oversized.clone()),
+            ..EventFilter::default()
+        },
+        EventFilter {
+            note_contains: Some("é".repeat(129)),
+            ..EventFilter::default()
+        },
+    ] {
+        let result = list_events(&store, &text_filter, page_request(1, 10)).await;
+        assert!(
+            matches!(result, Err(AppError::InvalidQuery(_))),
+            "{result:?}"
+        );
+    }
+
+    let accepted = EventFilter {
+        asset: Some(at_limit.clone()),
+        note_contains: Some(at_limit),
+        ..EventFilter::default()
+    };
+    assert_eq!(query(&store, accepted, 1, 10).await.total, 0);
+}
