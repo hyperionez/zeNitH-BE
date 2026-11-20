@@ -5,6 +5,7 @@ members = [
     "crates/ledger-hash",
     "crates/ledger-app",
     "crates/adapter-postgres", "crates/analytics",
+    "crates/adapter-secrets",
     "bins/ledger-import",
 ]
 
@@ -27,6 +28,7 @@ num-bigint = "0.5.1"
 sha3 = "0.12"
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync"] }
 getrandom = "0.4"
+keyring = "4.2"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate", "rust_decimal", "chrono", "uuid"] }
 ledger-core = { path = "crates/ledger-core" }
 ledger-hash = { path = "crates/ledger-hash" }
