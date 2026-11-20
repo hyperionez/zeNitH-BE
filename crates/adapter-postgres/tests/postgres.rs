@@ -3,10 +3,11 @@ use std::str::FromStr;
 use adapter_postgres::PostgresLedgerStore;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ledger_app::{
-    ledger_summary, record_event, AppError, EventDraft, EventFilter, InMemoryLedgerStore,
-    LedgerReader, LedgerStore, OsSaltSource, PageRequest, PageSize, StoredEvent, SystemClock,
+    ledger_summary, preview_event, preview_reversal, record_event, reverse_event, verify_history,
+    AppError, EventDraft, EventFilter, InMemoryLedgerStore, LedgerReader, LedgerStore,
+    LedgerSummary, OsSaltSource, PageRequest, PageSize, StoredEvent, SystemClock, MANUAL_SOURCE,
 };
-use ledger_core::{Event, EventType};
+use ledger_core::{Event, EventType, LedgerError};
 use ledger_hash::{canonical_payload, chain_hash, leaf_hash, Hash, GENESIS_HASH};
 use rust_decimal::Decimal;
 use sqlx::postgres::{PgConnectOptions, PgPool};
@@ -22,6 +23,16 @@ struct TestDatabase {
 
 impl TestDatabase {
     async fn create() -> Option<Self> {
+        let database = Self::create_unmigrated().await?;
+        database
+            .store
+            .migrate()
+            .await
+            .unwrap_or_else(|error| panic!("migrasi gagal: {error}"));
+        Some(database)
+    }
+
+    async fn create_unmigrated() -> Option<Self> {
         let Ok(database_url) = std::env::var("DATABASE_URL") else {
             println!("DATABASE_URL tidak diset, test database dilewati");
             return None;
@@ -41,10 +52,6 @@ impl TestDatabase {
             .await
             .unwrap_or_else(|error| panic!("koneksi database test gagal: {error}"));
         let store = PostgresLedgerStore::from_pool(pool.clone());
-        store
-            .migrate()
-            .await
-            .unwrap_or_else(|error| panic!("migrasi gagal: {error}"));
         Some(Self {
             admin_pool,
             pool,
@@ -448,6 +455,223 @@ async fn reader_agrees_with_in_memory_store() {
             .await,
         Err(AppError::InvalidQuery(_))
     ));
+
+    database.drop_database().await;
+}
+
+fn store_error_text(result: Result<StoredEvent, AppError>) -> String {
+    match result {
+        Err(AppError::Store(message)) => message,
+        other => panic!("expected a store error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn insert_with_gapped_seq_is_rejected() {
+    let Some(database) = TestDatabase::create().await else {
+        return;
+    };
+    let first = database.store.append_with(next_deposit).await.unwrap();
+
+    for wrong_seq in [0, 1, 3, 100] {
+        let gapped = seal(
+            base_event(wrong_seq, EventType::Deposit, "100"),
+            &first.chain_hash,
+        );
+        let message = store_error_text(database.store.append_with(move |_| Ok(gapped)).await);
+        assert!(
+            message.contains("events.seq must be 2"),
+            "seq {wrong_seq}: {message}"
+        );
+    }
+
+    let raw_insert = sqlx::query(
+        "INSERT INTO events (seq, event_id, type, occurred_at, recorded_at, amount_usd,          source, salt, leaf_hash, chain_hash)          VALUES (5, gen_random_uuid(), 'DEPOSIT', now(), now(), 1, 'manual',          decode(repeat('01', 32), 'hex'), decode(repeat('02', 32), 'hex'),          decode(repeat('03', 32), 'hex'))",
+    )
+    .execute(&database.pool)
+    .await;
+    let raw_error = raw_insert.map(|_| ()).unwrap_err().to_string();
+    assert!(raw_error.contains("events.seq must be 2"), "{raw_error}");
+    assert_eq!(database.store.load_all().await.unwrap(), vec![first]);
+
+    database.drop_database().await;
+}
+
+#[tokio::test]
+async fn reversal_must_point_to_an_earlier_seq() {
+    let Some(database) = TestDatabase::create().await else {
+        return;
+    };
+    let first = database.store.append_with(next_deposit).await.unwrap();
+    let mut self_reversal = base_event(2, EventType::Reversal, "0");
+    self_reversal.note = Some("salah input".to_string());
+    self_reversal.reverses_seq = Some(2);
+    let self_reversal = seal(self_reversal, &first.chain_hash);
+
+    let message = store_error_text(database.store.append_with(move |_| Ok(self_reversal)).await);
+
+    assert!(message.contains("events_reverses_earlier"), "{message}");
+    assert_eq!(database.store.load_all().await.unwrap().len(), 1);
+
+    database.drop_database().await;
+}
+
+#[tokio::test]
+async fn ordering_migration_accepts_an_existing_valid_chain() {
+    let Some(database) = TestDatabase::create_unmigrated().await else {
+        return;
+    };
+    sqlx::migrate!()
+        .run_to(2, &database.pool)
+        .await
+        .unwrap_or_else(|error| panic!("migrasi awal gagal: {error}"));
+    let mut drafts: Vec<EventDraft> = (1..=12).map(seed_draft).collect();
+    drafts.push(seed_draft(242));
+    for draft in drafts {
+        record_event(&database.store, &SystemClock, &OsSaltSource, draft)
+            .await
+            .unwrap();
+    }
+    let head_before = verify_history(&database.store).await.unwrap();
+
+    database.store.migrate().await.unwrap();
+
+    assert_eq!(verify_history(&database.store).await.unwrap(), head_before);
+    assert!(matches!(head_before, Some((13, _))));
+    let appended = record_event(&database.store, &SystemClock, &OsSaltSource, seed_draft(14))
+        .await
+        .unwrap();
+    assert_eq!(appended.event.seq, 14);
+    assert!(matches!(
+        verify_history(&database.store).await.unwrap(),
+        Some((14, _))
+    ));
+
+    database.drop_database().await;
+}
+
+#[tokio::test]
+async fn oversized_text_filters_are_rejected() {
+    let Some(database) = TestDatabase::create().await else {
+        return;
+    };
+    let oversized = "x".repeat(10 * 1024);
+    let first_page = PageRequest {
+        page: 1,
+        size: PageSize::Ten,
+    };
+
+    for text_filter in [
+        EventFilter {
+            asset: Some(oversized.clone()),
+            ..EventFilter::default()
+        },
+        EventFilter {
+            note_contains: Some(oversized.clone()),
+            ..EventFilter::default()
+        },
+    ] {
+        let result = database.store.query_events(&text_filter, first_page).await;
+        assert!(
+            matches!(result, Err(AppError::InvalidQuery(_))),
+            "{result:?}"
+        );
+    }
+
+    database.drop_database().await;
+}
+
+async fn event_row_count(database: &TestDatabase) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM events")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap_or_else(|error| panic!("hitung baris gagal: {error}"))
+}
+
+#[tokio::test]
+async fn preview_matches_record_and_rejections_insert_nothing() {
+    let Some(database) = TestDatabase::create().await else {
+        return;
+    };
+    record_event(&database.store, &SystemClock, &OsSaltSource, seed_draft(1))
+        .await
+        .unwrap();
+    let buy = EventDraft {
+        event_type: EventType::Buy,
+        asset: Some("ETH".to_string()),
+        quantity: Some(decimal("0.05")),
+        price_usd: Some(decimal("300")),
+        amount_usd: decimal("15"),
+        fee_usd: decimal("0.15"),
+        note: None,
+        reverses_seq: None,
+        occurred_at: seed_day(2),
+        source: MANUAL_SOURCE.to_string(),
+    };
+
+    let preview = preview_event(&database.store, &SystemClock, buy.clone())
+        .await
+        .unwrap();
+    assert_eq!(event_row_count(&database).await, 1);
+    record_event(&database.store, &SystemClock, &OsSaltSource, buy)
+        .await
+        .unwrap();
+    let summary = ledger_summary(&database.store).await.unwrap();
+    assert_eq!(
+        preview.after,
+        LedgerSummary {
+            head: None,
+            ..summary
+        }
+    );
+
+    let rows_before = event_row_count(&database).await;
+    let overspend = EventDraft {
+        event_type: EventType::Withdraw,
+        asset: None,
+        quantity: None,
+        price_usd: None,
+        amount_usd: decimal("9999999"),
+        fee_usd: Decimal::ZERO,
+        ..seed_draft(1)
+    };
+    let previewed = preview_event(&database.store, &SystemClock, overspend.clone()).await;
+    let recorded = record_event(&database.store, &SystemClock, &OsSaltSource, overspend).await;
+    for result in [previewed.map(|_| ()), recorded.map(|_| ())] {
+        assert!(
+            matches!(
+                result,
+                Err(AppError::Rejected(LedgerError::NegativeCash { seq: 3, .. }))
+            ),
+            "{result:?}"
+        );
+    }
+
+    let missing_target = LedgerError::TargetNotFound {
+        seq: 3,
+        reverses_seq: 99,
+    };
+    let previewed = preview_reversal(&database.store, &SystemClock, 99, "salah input".to_string())
+        .await
+        .map(|_| ());
+    let reversed = reverse_event(
+        &database.store,
+        &SystemClock,
+        &OsSaltSource,
+        99,
+        "salah input".to_string(),
+        seed_day(3),
+        MANUAL_SOURCE.to_string(),
+    )
+    .await
+    .map(|_| ());
+    for result in [previewed, reversed] {
+        assert!(
+            matches!(&result, Err(AppError::Rejected(error)) if *error == missing_target),
+            "{result:?}"
+        );
+    }
+    assert_eq!(event_row_count(&database).await, rows_before);
 
     database.drop_database().await;
 }
