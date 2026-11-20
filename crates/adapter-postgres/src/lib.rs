@@ -9,7 +9,8 @@ use ledger_hash::HASH_VERSION;
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{PgConnection, Row};
 
-const LEDGER_STREAM_LOCK: i64 = 0;
+const LEDGER_LOCK_CLASS: i32 = i32::from_be_bytes(*b"ldgr");
+const LEDGER_STREAM_LOCK: i32 = i32::from_be_bytes(*b"evts");
 
 macro_rules! select_event_views {
     () => {
@@ -81,7 +82,8 @@ impl LedgerStore for PostgresLedgerStore {
         F: FnOnce(&[StoredEvent]) -> Result<StoredEvent, AppError> + Send,
     {
         let mut transaction = self.pool.begin().await.map_err(store_error)?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+            .bind(LEDGER_LOCK_CLASS)
             .bind(LEDGER_STREAM_LOCK)
             .execute(&mut *transaction)
             .await
@@ -120,12 +122,18 @@ impl LedgerReader for PostgresLedgerStore {
         filter: &EventFilter,
         page: PageRequest,
     ) -> Result<EventPage, AppError> {
+        filter.validate()?;
         let offset = i64::try_from(page.offset()?).map_err(store_error)?;
         let event_types: Vec<&str> = filter
             .event_types
             .iter()
             .map(|event_type| event_type_name(*event_type))
             .collect();
+        let mut snapshot = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await
+            .map_err(store_error)?;
 
         let total: i64 = sqlx::query_scalar(COUNT_FILTERED_EVENTS)
             .bind(&event_types)
@@ -133,7 +141,7 @@ impl LedgerReader for PostgresLedgerStore {
             .bind(filter.occurred_from)
             .bind(filter.occurred_to)
             .bind(filter.note_contains.as_deref())
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *snapshot)
             .await
             .map_err(store_error)?;
         let rows = sqlx::query(SELECT_EVENT_VIEW_PAGE)
@@ -144,9 +152,10 @@ impl LedgerReader for PostgresLedgerStore {
             .bind(filter.note_contains.as_deref())
             .bind(i64::from(page.size.rows()))
             .bind(offset)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *snapshot)
             .await
             .map_err(store_error)?;
+        snapshot.commit().await.map_err(store_error)?;
 
         Ok(EventPage {
             items: rows
