@@ -1,10 +1,9 @@
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
 use ledger_app::{
-    record_event, verify_history, AppError, Clock, EventDraft, LedgerStore, OsSaltSource,
-    SaltSource, StoredEvent, SystemClock,
+    record_event, verify_history, AppError, Clock, EventDraft, InMemoryLedgerStore, LedgerStore,
+    OsSaltSource, SaltSource, SystemClock,
 };
 use ledger_core::EventType;
 use rust_decimal::Decimal;
@@ -84,7 +83,7 @@ fn parse_element(index: usize, element: Value) -> Result<ImportRecord, ImportErr
 
 pub async fn dry_run(records: &[ImportRecord]) -> Result<(), ImportError> {
     append_all(
-        &InMemoryStore::default(),
+        &InMemoryLedgerStore::default(),
         &SystemClock,
         &OsSaltSource,
         records,
@@ -161,31 +160,4 @@ async fn append_all(
         stored_seqs.push(stored.event.seq);
     }
     Ok(())
-}
-
-#[derive(Default)]
-struct InMemoryStore {
-    stored_events: Mutex<Vec<StoredEvent>>,
-}
-
-impl LedgerStore for InMemoryStore {
-    async fn load_all(&self) -> Result<Vec<StoredEvent>, AppError> {
-        self.stored_events
-            .lock()
-            .map(|stored_events| stored_events.clone())
-            .map_err(|error| AppError::Store(error.to_string()))
-    }
-
-    async fn append_with<F>(&self, build_next: F) -> Result<StoredEvent, AppError>
-    where
-        F: FnOnce(&[StoredEvent]) -> Result<StoredEvent, AppError> + Send,
-    {
-        let mut stored_events = self
-            .stored_events
-            .lock()
-            .map_err(|error| AppError::Store(error.to_string()))?;
-        let next_event = build_next(&stored_events)?;
-        stored_events.push(next_event.clone());
-        Ok(next_event)
-    }
 }
