@@ -199,7 +199,7 @@ async fn invalid_event_is_rejected_and_nothing_is_stored() {
 
     assert!(matches!(
         rejection,
-        Err(AppError::Ledger(LedgerError::NegativeCash { seq: 2, .. }))
+        Err(AppError::Rejected(LedgerError::NegativeCash { seq: 2, .. }))
     ));
     assert_eq!(store.snapshot().len(), 1);
 }
@@ -261,7 +261,7 @@ async fn verify_history_returns_head_and_detects_tampering() {
         .unwrap();
     assert_eq!(
         verify_history(&store).await.unwrap(),
-        Some(head_event.chain_hash)
+        Some((2, head_event.chain_hash))
     );
 
     store.overwrite_note(1, "diubah diam-diam");
@@ -295,4 +295,99 @@ async fn timestamps_are_stored_truncated_to_microseconds() {
         stored_event.event.recorded_at,
         Some(base_time() + Duration::hours(1) + microsecond_offset)
     );
+}
+
+#[tokio::test]
+async fn record_event_refuses_to_append_onto_a_tampered_history() {
+    let store = InMemoryStore::default();
+    let clock = fixed_clock();
+    let salt_source = CounterSaltSource::default();
+    record_event(
+        &store,
+        &clock,
+        &salt_source,
+        cash_draft(EventType::Deposit, 1000),
+    )
+    .await
+    .unwrap();
+    record_event(&store, &clock, &salt_source, buy_draft("ABC", 2, 150, 1))
+        .await
+        .unwrap();
+    store.overwrite_note(1, "diubah diam-diam");
+    let tampered_snapshot = store.snapshot();
+
+    let appended = record_event(
+        &store,
+        &clock,
+        &salt_source,
+        cash_draft(EventType::Deposit, 50),
+    )
+    .await;
+    assert!(
+        matches!(appended, Err(AppError::Tampered { seq: 1, .. })),
+        "{appended:?}"
+    );
+
+    let reversed = reverse_event(
+        &store,
+        &clock,
+        &salt_source,
+        2,
+        "salah input".to_string(),
+        base_time(),
+        "manual".to_string(),
+    )
+    .await;
+    assert!(
+        matches!(reversed, Err(AppError::Tampered { seq: 1, .. })),
+        "{reversed:?}"
+    );
+    assert_eq!(store.snapshot(), tampered_snapshot);
+}
+
+#[tokio::test]
+async fn record_event_reports_amount_overflow_instead_of_panicking() {
+    let store = InMemoryStore::default();
+    let clock = fixed_clock();
+    let salt_source = CounterSaltSource::default();
+    let maximal_deposit = EventDraft {
+        amount_usd: Decimal::MAX,
+        ..cash_draft(EventType::Deposit, 1)
+    };
+    let unhashable = record_event(&store, &clock, &salt_source, maximal_deposit).await;
+    assert!(
+        matches!(unhashable, Err(AppError::Hash(_))),
+        "{unhashable:?}"
+    );
+    record_event(
+        &store,
+        &clock,
+        &salt_source,
+        cash_draft(EventType::Deposit, 10),
+    )
+    .await
+    .unwrap();
+
+    let overflowing_fee = EventDraft {
+        fee_usd: Decimal::MAX,
+        ..buy_draft("ABC", 1, 1, 0)
+    };
+    let overflowing = record_event(&store, &clock, &salt_source, overflowing_fee).await;
+
+    assert!(
+        matches!(
+            overflowing,
+            Err(AppError::Rejected(LedgerError::AmountOverflow { seq: 2 }))
+        ),
+        "{overflowing:?}"
+    );
+    assert_eq!(store.snapshot().len(), 1);
+    record_event(
+        &store,
+        &clock,
+        &salt_source,
+        cash_draft(EventType::Deposit, 5),
+    )
+    .await
+    .unwrap();
 }
