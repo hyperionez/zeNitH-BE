@@ -5,8 +5,8 @@ use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use crate::{
-    AppError, Clock, EventDraft, EventFilter, EventPage, EventView, LedgerReader, LedgerStore,
-    LedgerSummary, PageRequest, PositionView, SaltSource, StoredEvent,
+    AppError, Clock, EventDraft, EventFilter, EventPage, EventPreview, EventView, LedgerReader,
+    LedgerStore, LedgerSummary, PageRequest, PositionView, SaltSource, StoredEvent, MANUAL_SOURCE,
 };
 
 const STORED_TIMESTAMP_SUBSECOND_DIGITS: u16 = 6;
@@ -24,6 +24,72 @@ fn sequence_number(position: usize) -> u64 {
         .saturating_add(1)
 }
 
+struct AdmittedDraft {
+    event: Event,
+    payload: Vec<u8>,
+    state_before: LedgerState,
+    state_after: LedgerState,
+}
+
+fn admit_draft(
+    stored_events: &[StoredEvent],
+    clock: &impl Clock,
+    draft: EventDraft,
+    event_id: Uuid,
+) -> Result<AdmittedDraft, AppError> {
+    let state_before = verify_chain(stored_events)?;
+    let event = Event {
+        seq: sequence_number(stored_events.len()),
+        event_type: draft.event_type,
+        asset: draft.asset,
+        quantity: draft.quantity,
+        price_usd: draft.price_usd,
+        amount_usd: draft.amount_usd,
+        fee_usd: draft.fee_usd,
+        note: draft.note,
+        reverses_seq: draft.reverses_seq,
+        event_id: Some(event_id),
+        occurred_at: Some(
+            draft
+                .occurred_at
+                .trunc_subsecs(STORED_TIMESTAMP_SUBSECOND_DIGITS),
+        ),
+        recorded_at: Some(clock.now().trunc_subsecs(STORED_TIMESTAMP_SUBSECOND_DIGITS)),
+        source: Some(draft.source),
+    };
+
+    let mut events_after_append = ledger_events(stored_events);
+    events_after_append.push(event.clone());
+    let state_after = replay(&events_after_append).map_err(AppError::Rejected)?;
+    let payload = canonical_payload(&event)?;
+    Ok(AdmittedDraft {
+        event,
+        payload,
+        state_before,
+        state_after,
+    })
+}
+
+fn reversal_draft(
+    target_seq: u64,
+    note: String,
+    occurred_at: DateTime<Utc>,
+    source: String,
+) -> EventDraft {
+    EventDraft {
+        event_type: EventType::Reversal,
+        asset: None,
+        quantity: None,
+        price_usd: None,
+        amount_usd: Decimal::ZERO,
+        fee_usd: Decimal::ZERO,
+        note: Some(note),
+        reverses_seq: Some(target_seq),
+        occurred_at,
+        source,
+    }
+}
+
 pub async fn record_event(
     store: &impl LedgerStore,
     clock: &impl Clock,
@@ -32,40 +98,16 @@ pub async fn record_event(
 ) -> Result<StoredEvent, AppError> {
     let salt = salt_source.next_salt()?;
     let event_id = Uuid::new_v4();
-    let occurred_at = draft
-        .occurred_at
-        .trunc_subsecs(STORED_TIMESTAMP_SUBSECOND_DIGITS);
 
     store
         .append_with(move |stored_events| {
-            let recorded_at = clock.now().trunc_subsecs(STORED_TIMESTAMP_SUBSECOND_DIGITS);
-            let event = Event {
-                seq: sequence_number(stored_events.len()),
-                event_type: draft.event_type,
-                asset: draft.asset,
-                quantity: draft.quantity,
-                price_usd: draft.price_usd,
-                amount_usd: draft.amount_usd,
-                fee_usd: draft.fee_usd,
-                note: draft.note,
-                reverses_seq: draft.reverses_seq,
-                event_id: Some(event_id),
-                occurred_at: Some(occurred_at),
-                recorded_at: Some(recorded_at),
-                source: Some(draft.source),
-            };
-
-            let mut events_after_append = ledger_events(stored_events);
-            events_after_append.push(event.clone());
-            replay(&events_after_append)?;
-
+            let admitted = admit_draft(stored_events, clock, draft, event_id)?;
             let previous_chain_hash = stored_events
                 .last()
                 .map_or(GENESIS_HASH, |previous_event| previous_event.chain_hash);
-            let payload = canonical_payload(&event)?;
-            let event_leaf_hash = leaf_hash(&salt, &payload);
+            let event_leaf_hash = leaf_hash(&salt, &admitted.payload);
             Ok(StoredEvent {
-                event,
+                event: admitted.event,
                 salt,
                 leaf_hash: event_leaf_hash,
                 chain_hash: chain_hash(&previous_chain_hash, &event_leaf_hash),
@@ -83,19 +125,39 @@ pub async fn reverse_event(
     occurred_at: DateTime<Utc>,
     source: String,
 ) -> Result<StoredEvent, AppError> {
-    let reversal_draft = EventDraft {
-        event_type: EventType::Reversal,
-        asset: None,
-        quantity: None,
-        price_usd: None,
-        amount_usd: Decimal::ZERO,
-        fee_usd: Decimal::ZERO,
-        note: Some(note),
-        reverses_seq: Some(target_seq),
-        occurred_at,
-        source,
-    };
-    record_event(store, clock, salt_source, reversal_draft).await
+    let draft = reversal_draft(target_seq, note, occurred_at, source);
+    record_event(store, clock, salt_source, draft).await
+}
+
+pub async fn preview_event(
+    store: &impl LedgerStore,
+    clock: &impl Clock,
+    draft: EventDraft,
+) -> Result<EventPreview, AppError> {
+    let stored_events = store.load_all().await?;
+    let admitted = admit_draft(&stored_events, clock, draft, Uuid::new_v4())?;
+    Ok(EventPreview {
+        before: summarize(
+            &admitted.state_before,
+            stored_events.len(),
+            chain_head(&stored_events),
+        ),
+        after: summarize(
+            &admitted.state_after,
+            stored_events.len().saturating_add(1),
+            None,
+        ),
+    })
+}
+
+pub async fn preview_reversal(
+    store: &impl LedgerStore,
+    clock: &impl Clock,
+    target_seq: u64,
+    note: String,
+) -> Result<EventPreview, AppError> {
+    let draft = reversal_draft(target_seq, note, clock.now(), MANUAL_SOURCE.to_string());
+    preview_event(store, clock, draft).await
 }
 
 pub async fn current_state(store: &impl LedgerStore) -> Result<LedgerState, AppError> {
@@ -106,7 +168,15 @@ pub async fn current_state(store: &impl LedgerStore) -> Result<LedgerState, AppE
 pub async fn ledger_summary(store: &impl LedgerStore) -> Result<LedgerSummary, AppError> {
     let stored_events = store.load_all().await?;
     let state = replay(&ledger_events(&stored_events))?;
-    Ok(LedgerSummary {
+    Ok(summarize(
+        &state,
+        stored_events.len(),
+        chain_head(&stored_events),
+    ))
+}
+
+fn summarize(state: &LedgerState, event_count: usize, head: Option<(u64, Hash)>) -> LedgerSummary {
+    LedgerSummary {
         cash: state.cash,
         capital: state.capital,
         realized_pnl: state.realized_pnl,
@@ -115,11 +185,15 @@ pub async fn ledger_summary(store: &impl LedgerStore) -> Result<LedgerSummary, A
             .iter()
             .map(|(asset, position)| PositionView::from_position(asset, position))
             .collect(),
-        event_count: u64::try_from(stored_events.len()).unwrap_or(u64::MAX),
-        head: stored_events
-            .last()
-            .map(|head_event| (head_event.event.seq, head_event.chain_hash)),
-    })
+        event_count: u64::try_from(event_count).unwrap_or(u64::MAX),
+        head,
+    }
+}
+
+fn chain_head(stored_events: &[StoredEvent]) -> Option<(u64, Hash)> {
+    stored_events
+        .last()
+        .map(|head_event| (head_event.event.seq, head_event.chain_hash))
 }
 
 pub async fn list_events(
@@ -141,8 +215,13 @@ pub async fn health(reader: &impl LedgerReader) -> Result<(), AppError> {
     reader.ping().await
 }
 
-pub async fn verify_history(store: &impl LedgerStore) -> Result<Option<Hash>, AppError> {
+pub async fn verify_history(store: &impl LedgerStore) -> Result<Option<(u64, Hash)>, AppError> {
     let stored_events = store.load_all().await?;
+    verify_chain(&stored_events)?;
+    Ok(chain_head(&stored_events))
+}
+
+fn verify_chain(stored_events: &[StoredEvent]) -> Result<LedgerState, AppError> {
     let mut previous_chain_hash = GENESIS_HASH;
 
     for (position, stored_event) in stored_events.iter().enumerate() {
@@ -171,6 +250,5 @@ pub async fn verify_history(store: &impl LedgerStore) -> Result<Option<Hash>, Ap
         previous_chain_hash = stored_event.chain_hash;
     }
 
-    replay(&ledger_events(&stored_events))?;
-    Ok(stored_events.last().map(|head_event| head_event.chain_hash))
+    Ok(replay(&ledger_events(stored_events))?)
 }

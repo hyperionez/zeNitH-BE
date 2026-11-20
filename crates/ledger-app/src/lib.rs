@@ -13,13 +13,16 @@ mod use_cases;
 
 pub use in_memory::InMemoryLedgerStore;
 pub use query::{
-    EventFilter, EventPage, EventView, LedgerSummary, PageRequest, PageSize, PositionView,
+    EventFilter, EventPage, EventPreview, EventView, LedgerSummary, PageRequest, PageSize,
+    PositionView, MAX_FILTER_TEXT_BYTES,
 };
 pub use system::{OsSaltSource, SystemClock};
 pub use use_cases::{
-    current_state, event_detail, health, ledger_summary, list_events, record_event, reverse_event,
-    verify_history,
+    current_state, event_detail, health, ledger_summary, list_events, preview_event,
+    preview_reversal, record_event, reverse_event, verify_history,
 };
+
+pub const MANUAL_SOURCE: &str = "manual";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredEvent {
@@ -47,6 +50,9 @@ pub struct EventDraft {
 pub enum AppError {
     #[error(transparent)]
     Ledger(#[from] LedgerError),
+
+    #[error("draft ditolak: {0}")]
+    Rejected(LedgerError),
 
     #[error(transparent)]
     Hash(#[from] HashError),
