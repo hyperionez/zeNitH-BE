@@ -1,12 +1,44 @@
 use std::fmt::Display;
 
-use ledger_app::{AppError, LedgerStore, StoredEvent};
+use ledger_app::{
+    AppError, EventFilter, EventPage, EventView, LedgerReader, LedgerStore, PageRequest,
+    StoredEvent,
+};
 use ledger_core::{Event, EventType};
 use ledger_hash::HASH_VERSION;
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{PgConnection, Row};
 
 const LEDGER_STREAM_LOCK: i64 = 0;
+
+macro_rules! select_event_views {
+    () => {
+        "SELECT e.seq, e.event_id, e.type::text AS event_type, e.occurred_at, e.recorded_at, \
+         e.asset, e.quantity, e.price_usd, e.amount_usd, e.fee_usd, e.source, e.note, \
+         e.reverses_seq, e.salt, e.leaf_hash, e.chain_hash, r.seq AS reversed_by \
+         FROM events e LEFT JOIN events r ON r.reverses_seq = e.seq "
+    };
+}
+
+macro_rules! event_filter {
+    () => {
+        "WHERE (cardinality($1::text[]) = 0 OR e.type::text = ANY($1::text[])) \
+         AND ($2::text IS NULL OR lower(e.asset) = lower($2::text)) \
+         AND ($3::timestamptz IS NULL OR e.occurred_at >= $3::timestamptz) \
+         AND ($4::timestamptz IS NULL OR e.occurred_at <= $4::timestamptz) \
+         AND ($5::text IS NULL OR strpos(lower(e.note), lower($5::text)) > 0) "
+    };
+}
+
+const SELECT_EVENT_VIEW_BY_SEQ: &str = concat!(select_event_views!(), "WHERE e.seq = $1");
+
+const SELECT_EVENT_VIEW_PAGE: &str = concat!(
+    select_event_views!(),
+    event_filter!(),
+    "ORDER BY e.seq DESC LIMIT $6 OFFSET $7"
+);
+
+const COUNT_FILTERED_EVENTS: &str = concat!("SELECT COUNT(*) FROM events e ", event_filter!());
 
 const SELECT_ALL_EVENTS: &str =
     "SELECT seq, event_id, type::text AS event_type, occurred_at, recorded_at, \
@@ -60,6 +92,78 @@ impl LedgerStore for PostgresLedgerStore {
         transaction.commit().await.map_err(store_error)?;
         Ok(next)
     }
+}
+
+impl LedgerReader for PostgresLedgerStore {
+    async fn ping(&self) -> Result<(), AppError> {
+        sqlx::query("SELECT 1")
+            .execute(&self.pool)
+            .await
+            .map_err(store_error)?;
+        Ok(())
+    }
+
+    async fn find_event(&self, seq: u64) -> Result<Option<EventView>, AppError> {
+        let Ok(database_seq) = i64::try_from(seq) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(SELECT_EVENT_VIEW_BY_SEQ)
+            .bind(database_seq)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(store_error)?;
+        row.as_ref().map(event_view_from_row).transpose()
+    }
+
+    async fn query_events(
+        &self,
+        filter: &EventFilter,
+        page: PageRequest,
+    ) -> Result<EventPage, AppError> {
+        let offset = i64::try_from(page.offset()?).map_err(store_error)?;
+        let event_types: Vec<&str> = filter
+            .event_types
+            .iter()
+            .map(|event_type| event_type_name(*event_type))
+            .collect();
+
+        let total: i64 = sqlx::query_scalar(COUNT_FILTERED_EVENTS)
+            .bind(&event_types)
+            .bind(filter.asset.as_deref())
+            .bind(filter.occurred_from)
+            .bind(filter.occurred_to)
+            .bind(filter.note_contains.as_deref())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(store_error)?;
+        let rows = sqlx::query(SELECT_EVENT_VIEW_PAGE)
+            .bind(&event_types)
+            .bind(filter.asset.as_deref())
+            .bind(filter.occurred_from)
+            .bind(filter.occurred_to)
+            .bind(filter.note_contains.as_deref())
+            .bind(i64::from(page.size.rows()))
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(store_error)?;
+
+        Ok(EventPage {
+            items: rows
+                .iter()
+                .map(event_view_from_row)
+                .collect::<Result<_, _>>()?,
+            total: u64::try_from(total).map_err(store_error)?,
+        })
+    }
+}
+
+fn event_view_from_row(row: &PgRow) -> Result<EventView, AppError> {
+    let reversed_by: Option<i64> = row.try_get("reversed_by").map_err(store_error)?;
+    Ok(EventView {
+        stored_event: stored_event_from_row(row)?,
+        reversed_by: reversed_by.map(from_database_seq).transpose()?,
+    })
 }
 
 async fn load_events(connection: &mut PgConnection) -> Result<Vec<StoredEvent>, AppError> {
