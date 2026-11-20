@@ -1,8 +1,9 @@
+use std::path::Path;
 use std::process::ExitCode;
 
 use adapter_postgres::PostgresLedgerStore;
 use ledger_app::{OsSaltSource, SystemClock};
-use ledger_import::{dry_run, import_events, parse_events, ImportSummary};
+use ledger_import::{import_events, load_validated_records, ImportSummary};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -28,11 +29,9 @@ async fn run() -> Result<ImportSummary, String> {
         .nth(1)
         .ok_or("pemakaian: ledger-import <events.json>")?;
     let database_url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL belum diset")?;
-    let json = std::fs::read_to_string(&events_path)
-        .map_err(|error| format!("gagal membaca {events_path}: {error}"))?;
-
-    let records = parse_events(&json).map_err(|error| error.to_string())?;
-    dry_run(&records).await.map_err(|error| error.to_string())?;
+    let records = load_validated_records(Path::new(&events_path))
+        .await
+        .map_err(|error| format!("{events_path}: {error}"))?;
 
     let store = PostgresLedgerStore::connect(&database_url)
         .await
