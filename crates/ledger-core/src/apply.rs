@@ -4,52 +4,63 @@ use crate::rounding::multiply_divide_usd;
 use crate::{Event, EventType, LedgerError, LedgerState};
 
 pub(crate) fn apply_event(state: &mut LedgerState, event: &Event) -> Result<(), LedgerError> {
+    let seq = event.seq;
     let amount = event.amount_usd;
     let fee = event.fee_usd;
     match event.event_type {
         EventType::Deposit => {
-            state.cash += amount;
-            state.capital += amount;
+            state.cash = add(seq, state.cash, amount)?;
+            state.capital = add(seq, state.capital, amount)?;
         }
         EventType::Withdraw => {
-            state.cash -= amount;
-            state.capital -= amount;
+            state.cash = subtract(seq, state.cash, amount)?;
+            state.capital = subtract(seq, state.capital, amount)?;
         }
         EventType::Loss => {
-            state.cash -= amount;
-            state.realized_pnl -= amount;
+            state.cash = subtract(seq, state.cash, amount)?;
+            state.realized_pnl = subtract(seq, state.realized_pnl, amount)?;
         }
         EventType::Profit => {
-            state.cash += amount;
-            state.realized_pnl += amount;
+            state.cash = add(seq, state.cash, amount)?;
+            state.realized_pnl = add(seq, state.realized_pnl, amount)?;
         }
         EventType::Buy => {
             add_to_position(state, event)?;
-            state.cash -= amount + fee;
-            state.realized_pnl -= fee;
+            state.cash = subtract(seq, state.cash, add(seq, amount, fee)?)?;
+            state.realized_pnl = subtract(seq, state.realized_pnl, fee)?;
         }
         EventType::Sell => {
             let released_cost = release_from_position(state, event)?;
-            state.cash += amount - fee;
-            state.realized_pnl += amount - released_cost - fee;
+            let proceeds = subtract(seq, amount, fee)?;
+            state.cash = add(seq, state.cash, proceeds)?;
+            state.realized_pnl = add(
+                seq,
+                state.realized_pnl,
+                subtract(seq, subtract(seq, amount, released_cost)?, fee)?,
+            )?;
         }
         EventType::FiatBuy => {
             add_to_position(state, event)?;
-            state.capital += amount + fee;
-            state.realized_pnl -= fee;
+            state.capital = add(seq, state.capital, add(seq, amount, fee)?)?;
+            state.realized_pnl = subtract(seq, state.realized_pnl, fee)?;
         }
         EventType::FiatSell => {
             let released_cost = release_from_position(state, event)?;
-            state.capital -= amount - fee;
-            state.realized_pnl += amount - released_cost - fee;
+            let proceeds = subtract(seq, amount, fee)?;
+            state.capital = subtract(seq, state.capital, proceeds)?;
+            state.realized_pnl = add(
+                seq,
+                state.realized_pnl,
+                subtract(seq, subtract(seq, amount, released_cost)?, fee)?,
+            )?;
         }
         EventType::Airdrop => {
             add_to_position(state, event)?;
-            state.realized_pnl += amount;
+            state.realized_pnl = add(seq, state.realized_pnl, amount)?;
         }
         EventType::CoinLoss => {
             let released_cost = release_from_position(state, event)?;
-            state.realized_pnl -= released_cost;
+            state.realized_pnl = subtract(seq, state.realized_pnl, released_cost)?;
         }
         EventType::Reversal => {}
     }
@@ -61,6 +72,16 @@ pub(crate) fn apply_event(state: &mut LedgerState, event: &Event) -> Result<(), 
         });
     }
     Ok(())
+}
+
+fn add(seq: u64, left: Decimal, right: Decimal) -> Result<Decimal, LedgerError> {
+    left.checked_add(right)
+        .ok_or(LedgerError::AmountOverflow { seq })
+}
+
+fn subtract(seq: u64, left: Decimal, right: Decimal) -> Result<Decimal, LedgerError> {
+    left.checked_sub(right)
+        .ok_or(LedgerError::AmountOverflow { seq })
 }
 
 fn asset_and_quantity(event: &Event) -> Result<(&String, Decimal), LedgerError> {
@@ -76,8 +97,8 @@ fn asset_and_quantity(event: &Event) -> Result<(&String, Decimal), LedgerError> 
 fn add_to_position(state: &mut LedgerState, event: &Event) -> Result<(), LedgerError> {
     let (asset, quantity) = asset_and_quantity(event)?;
     let position = state.positions.entry(asset.clone()).or_default();
-    position.quantity += quantity;
-    position.cost += event.amount_usd;
+    position.quantity = add(event.seq, position.quantity, quantity)?;
+    position.cost = add(event.seq, position.cost, event.amount_usd)?;
     Ok(())
 }
 
@@ -108,8 +129,8 @@ fn release_from_position(state: &mut LedgerState, event: &Event) -> Result<Decim
             }
         })?
     };
-    position.quantity -= quantity;
-    position.cost -= released_cost;
+    position.quantity = subtract(event.seq, position.quantity, quantity)?;
+    position.cost = subtract(event.seq, position.cost, released_cost)?;
     if position.quantity.is_zero() {
         state.positions.remove(asset);
     }

@@ -45,6 +45,9 @@ pub enum LedgerError {
 
     #[error("#{seq}: {reason}")]
     InvalidEvent { seq: u64, reason: String },
+
+    #[error("#{seq}: nilai melampaui batas desimal")]
+    AmountOverflow { seq: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
