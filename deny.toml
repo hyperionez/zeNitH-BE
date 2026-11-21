@@ -1,0 +1,27 @@
+[advisories]
+version = 2
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no maintained release yet, owner to decide on a replacement" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant via keyring Linux secret service, merged into zbus upstream, waiting for keyring" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names via keyring Linux secret service, merged into zbus upstream, waiting for keyring" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via keyring Linux secret service, merged into zbus upstream, waiting for keyring" },
+]
+
+[licenses]
+version = 2
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "Zlib"]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
