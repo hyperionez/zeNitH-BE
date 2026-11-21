@@ -31,6 +31,35 @@ fn require_positive(
     Ok(())
 }
 
+pub fn validate_draft_fields(event: &Event) -> Result<(), LedgerError> {
+    let event_type = event.event_type;
+    let has_position_fields =
+        event.asset.is_some() || event.quantity.is_some() || event.price_usd.is_some();
+    if !event_type.changes_position() && has_position_fields {
+        return Err(invalid_event(
+            event.seq,
+            &format!("{event_type:?} tidak boleh punya asset, quantity, atau price_usd"),
+        ));
+    }
+    let fee_counts = matches!(
+        event_type,
+        EventType::Buy | EventType::Sell | EventType::FiatBuy | EventType::FiatSell
+    );
+    if !fee_counts && !event.fee_usd.is_zero() {
+        return Err(invalid_event(
+            event.seq,
+            &format!("{event_type:?} tidak boleh punya fee_usd"),
+        ));
+    }
+    if event_type == EventType::Reversal && !event.amount_usd.is_zero() {
+        return Err(invalid_event(
+            event.seq,
+            "Reversal wajib punya amount_usd 0",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_event(event: &Event, earlier_events: &[Event]) -> Result<(), LedgerError> {
     let event_type = event.event_type;
     if event_type.requires_note() && event.note.as_deref().unwrap_or("").trim().is_empty() {

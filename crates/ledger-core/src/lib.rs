@@ -10,6 +10,7 @@ mod rounding;
 mod validate;
 
 use apply::apply_event;
+pub use validate::validate_draft_fields;
 use validate::validate_event;
 
 pub const USD_DECIMAL_PLACES: u32 = 8;
