@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::sample_events;
 use ledger_app::{
-    AppError, InMemoryLedgerStore, LedgerStore, OsSaltSource, StoredEvent, SystemClock,
+    AppError, DraftRejection, InMemoryLedgerStore, LedgerStore, OsSaltSource, StoredEvent,
+    SystemClock,
 };
 use ledger_core::LedgerError;
 use ledger_import::{
@@ -51,7 +52,8 @@ async fn negative_cash_is_rejected_with_index() {
     match result {
         Err(ImportError::Rejected {
             index: 9,
-            source: AppError::Rejected(LedgerError::NegativeCash { seq: 10, .. }),
+            source:
+                AppError::Rejected(DraftRejection::Rule(LedgerError::NegativeCash { seq: 10, .. })),
         }) => {}
         other => panic!("expected NegativeCash at element 9, got {other:?}"),
     }
@@ -69,7 +71,10 @@ async fn ledger_rule_violation_is_rejected_with_index() {
             result,
             Err(ImportError::Rejected {
                 index: 7,
-                source: AppError::Rejected(LedgerError::InvalidEvent { seq: 8, .. }),
+                source: AppError::Rejected(DraftRejection::Rule(LedgerError::InvalidEvent {
+                    seq: 8,
+                    ..
+                })),
             })
         ),
         "{result:?}"
