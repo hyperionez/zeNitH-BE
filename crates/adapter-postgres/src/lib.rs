@@ -6,8 +6,14 @@ use ledger_app::{
 };
 use ledger_core::{Event, EventType};
 use ledger_hash::HASH_VERSION;
+use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{PgConnection, Row};
+
+static MIGRATOR: Migrator = sqlx::migrate!();
+
+const SELECT_APPLIED_MIGRATIONS: &str =
+    "SELECT version, checksum FROM _sqlx_migrations WHERE success ORDER BY version";
 
 const LEDGER_LOCK_CLASS: i32 = i32::from_be_bytes(*b"ldgr");
 const LEDGER_STREAM_LOCK: i32 = i32::from_be_bytes(*b"evts");
@@ -67,7 +73,56 @@ impl PostgresLedgerStore {
     }
 
     pub async fn migrate(&self) -> Result<(), AppError> {
-        sqlx::migrate!().run(&self.pool).await.map_err(store_error)
+        MIGRATOR.run(&self.pool).await.map_err(store_error)
+    }
+
+    pub async fn applied_versions(&self) -> Result<Vec<i64>, AppError> {
+        Ok(self
+            .applied_migrations()
+            .await?
+            .into_iter()
+            .map(|(version, _)| version)
+            .collect())
+    }
+
+    pub async fn ensure_schema_current(&self) -> Result<(), AppError> {
+        let applied = self.applied_migrations().await?;
+        let required = MIGRATOR.iter().map(|migration| migration.version).max();
+        for migration in MIGRATOR.iter() {
+            match applied
+                .iter()
+                .find(|(version, _)| *version == migration.version)
+            {
+                None => {
+                    return Err(AppError::SchemaOutdated {
+                        applied: applied.last().map_or(0, |(version, _)| *version),
+                        required: required.unwrap_or(migration.version),
+                    })
+                }
+                Some((version, checksum)) if *checksum != *migration.checksum => {
+                    return Err(AppError::Store(format!(
+                        "checksum migrasi {version} tidak cocok dengan aplikasi"
+                    )))
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    async fn applied_migrations(&self) -> Result<Vec<(i64, Vec<u8>)>, AppError> {
+        let table_exists: bool =
+            sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
+                .fetch_one(&self.pool)
+                .await
+                .map_err(store_error)?;
+        if !table_exists {
+            return Ok(Vec::new());
+        }
+        sqlx::query_as(SELECT_APPLIED_MIGRATIONS)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(store_error)
     }
 }
 
