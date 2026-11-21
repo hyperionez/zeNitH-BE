@@ -1,3 +1,4 @@
+pub use secrecy::{ExposeSecret, SecretString};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -24,16 +25,16 @@ impl CredentialStore {
         }
     }
 
-    pub fn read(&self, account: &str) -> Result<Option<String>, SecretError> {
+    pub fn read(&self, account: &str) -> Result<Option<SecretString>, SecretError> {
         match self.entry(account)?.get_password() {
-            Ok(secret) => Ok(Some(secret)),
+            Ok(secret) => Ok(Some(SecretString::from(secret))),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
 
-    pub fn write(&self, account: &str, secret: &str) -> Result<(), SecretError> {
-        Ok(self.entry(account)?.set_password(secret)?)
+    pub fn write(&self, account: &str, secret: &SecretString) -> Result<(), SecretError> {
+        Ok(self.entry(account)?.set_password(secret.expose_secret())?)
     }
 
     pub fn delete(&self, account: &str) -> Result<(), SecretError> {
