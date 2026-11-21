@@ -4,12 +4,13 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ledger_app::{
-    current_state, record_event, reverse_event, verify_history, AppError, Clock, EventDraft,
-    LedgerStore, SaltSource, StoredEvent,
+    current_state, record_event, reverse_event, verify_history, AppError, Clock, DraftRejection,
+    EventDraft, LedgerStore, SaltSource, StoredEvent,
 };
-use ledger_core::{EventType, LedgerError, LedgerState, Position};
-use ledger_hash::{canonical_payload, chain_hash, leaf_hash, Hash, GENESIS_HASH};
+use ledger_core::{Event, EventType, LedgerError, LedgerState, Position};
+use ledger_hash::{canonical_payload, chain_hash, leaf_hash, Hash, HashError, GENESIS_HASH};
 use rust_decimal::Decimal;
+use uuid::Uuid;
 
 #[derive(Default)]
 struct InMemoryStore {
@@ -199,7 +200,9 @@ async fn invalid_event_is_rejected_and_nothing_is_stored() {
 
     assert!(matches!(
         rejection,
-        Err(AppError::Rejected(LedgerError::NegativeCash { seq: 2, .. }))
+        Err(AppError::Rejected(DraftRejection::Rule(
+            LedgerError::NegativeCash { seq: 2, .. }
+        )))
     ));
     assert_eq!(store.snapshot().len(), 1);
 }
@@ -237,6 +240,7 @@ async fn reversing_a_buy_restores_the_state_without_it() {
 
     assert_eq!(reversal.event.seq, 3);
     assert_eq!(reversal.event.reverses_seq, Some(2));
+    assert_eq!(reversal.event.amount_usd, Decimal::ZERO);
     assert_eq!(current_state(&store).await.unwrap(), state_before_buy);
 }
 
@@ -356,7 +360,16 @@ async fn record_event_reports_amount_overflow_instead_of_panicking() {
     };
     let unhashable = record_event(&store, &clock, &salt_source, maximal_deposit).await;
     assert!(
-        matches!(unhashable, Err(AppError::Hash(_))),
+        matches!(
+            unhashable,
+            Err(AppError::Rejected(DraftRejection::Format(
+                HashError::InvalidDecimal {
+                    seq: 1,
+                    field: "amount_usd",
+                    ..
+                }
+            )))
+        ),
         "{unhashable:?}"
     );
     record_event(
@@ -377,7 +390,9 @@ async fn record_event_reports_amount_overflow_instead_of_panicking() {
     assert!(
         matches!(
             overflowing,
-            Err(AppError::Rejected(LedgerError::AmountOverflow { seq: 2 }))
+            Err(AppError::Rejected(DraftRejection::Rule(
+                LedgerError::AmountOverflow { seq: 2 }
+            )))
         ),
         "{overflowing:?}"
     );
@@ -390,4 +405,194 @@ async fn record_event_reports_amount_overflow_instead_of_panicking() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn stored_unused_fields_still_verify_while_new_drafts_with_them_are_rejected() {
+    let store = InMemoryStore::default();
+    let clock = fixed_clock();
+    let salt_source = CounterSaltSource::default();
+    let legacy_deposit = Event {
+        seq: 1,
+        event_type: EventType::Deposit,
+        asset: Some("USDT".to_string()),
+        quantity: Some(Decimal::from(1000)),
+        price_usd: Some(Decimal::ONE),
+        amount_usd: Decimal::from(1000),
+        fee_usd: Decimal::from(2),
+        note: None,
+        reverses_seq: None,
+        event_id: Some(Uuid::new_v4()),
+        occurred_at: Some(base_time()),
+        recorded_at: Some(base_time()),
+        source: Some("legacy".to_string()),
+    };
+    store
+        .append_with(|_| {
+            let salt = [9; 32];
+            let leaf = leaf_hash(&salt, &canonical_payload(&legacy_deposit)?);
+            Ok(StoredEvent {
+                event: legacy_deposit.clone(),
+                salt,
+                leaf_hash: leaf,
+                chain_hash: chain_hash(&GENESIS_HASH, &leaf),
+            })
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        verify_history(&store).await.unwrap().map(|(seq, _)| seq),
+        Some(1)
+    );
+    assert_eq!(
+        current_state(&store).await.unwrap().cash,
+        Decimal::from(1000)
+    );
+
+    let drafts_with_unused_fields = [
+        EventDraft {
+            asset: Some("USDT".to_string()),
+            ..cash_draft(EventType::Deposit, 10)
+        },
+        EventDraft {
+            fee_usd: Decimal::ONE,
+            ..cash_draft(EventType::Withdraw, 10)
+        },
+    ];
+    for draft in drafts_with_unused_fields {
+        let rejected = record_event(&store, &clock, &salt_source, draft).await;
+        assert!(
+            matches!(
+                rejected,
+                Err(AppError::Rejected(DraftRejection::Rule(
+                    LedgerError::InvalidEvent { seq: 2, .. }
+                )))
+            ),
+            "{rejected:?}"
+        );
+    }
+    let reversal_with_fee = EventDraft {
+        event_type: EventType::Reversal,
+        fee_usd: Decimal::ONE,
+        note: Some("salah input".to_string()),
+        reverses_seq: Some(1),
+        amount_usd: Decimal::ZERO,
+        ..cash_draft(EventType::Reversal, 0)
+    };
+    let rejected = record_event(&store, &clock, &salt_source, reversal_with_fee).await;
+    assert!(
+        matches!(
+            rejected,
+            Err(AppError::Rejected(DraftRejection::Rule(
+                LedgerError::InvalidEvent { seq: 2, .. }
+            )))
+        ),
+        "{rejected:?}"
+    );
+    assert_eq!(store.snapshot().len(), 1);
+
+    record_event(
+        &store,
+        &clock,
+        &salt_source,
+        cash_draft(EventType::Deposit, 10),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        verify_history(&store).await.unwrap().map(|(seq, _)| seq),
+        Some(2)
+    );
+}
+
+#[tokio::test]
+async fn reversal_draft_must_have_zero_amount() {
+    let store = InMemoryStore::default();
+    let clock = fixed_clock();
+    let salt_source = CounterSaltSource::default();
+    record_event(
+        &store,
+        &clock,
+        &salt_source,
+        cash_draft(EventType::Deposit, 10),
+    )
+    .await
+    .unwrap();
+    let reversal_with_amount = EventDraft {
+        event_type: EventType::Reversal,
+        note: Some("salah input".to_string()),
+        reverses_seq: Some(1),
+        amount_usd: Decimal::new(1, 9),
+        ..cash_draft(EventType::Reversal, 0)
+    };
+
+    let rejected = record_event(&store, &clock, &salt_source, reversal_with_amount.clone()).await;
+
+    assert!(
+        matches!(
+            rejected,
+            Err(AppError::Rejected(DraftRejection::Rule(
+                LedgerError::InvalidEvent { seq: 2, .. }
+            )))
+        ),
+        "{rejected:?}"
+    );
+    assert_eq!(store.snapshot().len(), 1);
+
+    let reversal = EventDraft {
+        amount_usd: Decimal::ZERO,
+        ..reversal_with_amount
+    };
+    record_event(&store, &clock, &salt_source, reversal)
+        .await
+        .unwrap();
+    assert_eq!(current_state(&store).await.unwrap().cash, Decimal::ZERO);
+}
+
+#[tokio::test]
+async fn stored_reversal_with_amount_still_replays_and_verifies() {
+    let store = InMemoryStore::default();
+    let legacy_event = |seq: u64, event_type: EventType, reverses_seq: Option<u64>| Event {
+        seq,
+        event_type,
+        asset: None,
+        quantity: None,
+        price_usd: None,
+        amount_usd: Decimal::from(7),
+        fee_usd: Decimal::ZERO,
+        note: Some("legacy".to_string()),
+        reverses_seq,
+        event_id: Some(Uuid::new_v4()),
+        occurred_at: Some(base_time()),
+        recorded_at: Some(base_time()),
+        source: Some("legacy".to_string()),
+    };
+    for event in [
+        legacy_event(1, EventType::Deposit, None),
+        legacy_event(2, EventType::Reversal, Some(1)),
+    ] {
+        store
+            .append_with(|stored_events| {
+                let salt = [9; 32];
+                let leaf = leaf_hash(&salt, &canonical_payload(&event)?);
+                let previous = stored_events
+                    .last()
+                    .map_or(GENESIS_HASH, |stored_event| stored_event.chain_hash);
+                Ok(StoredEvent {
+                    event: event.clone(),
+                    salt,
+                    leaf_hash: leaf,
+                    chain_hash: chain_hash(&previous, &leaf),
+                })
+            })
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(
+        verify_history(&store).await.unwrap().map(|(seq, _)| seq),
+        Some(2)
+    );
+    assert_eq!(current_state(&store).await.unwrap().cash, Decimal::ZERO);
 }
