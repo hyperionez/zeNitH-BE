@@ -150,18 +150,39 @@ proptest! {
     }
 
     #[test]
-    fn herfindahl_of_normalized_positive_weights_is_between_one_over_n_and_one(
-        raw_weights in prop::collection::vec(0.001f64..10.0, 1..20)
+    fn concentration_of_any_positive_weights_is_bounded_and_consistent(
+        weights in prop::collection::vec(0.001f64..10.0, 1..20)
     ) {
-        let weights = normalized(&raw_weights);
-        let index = herfindahl_index(&weights);
+        let Some(index) = herfindahl_index(&weights) else {
+            return Err(TestCaseError::fail("herfindahl index missing for positive weights"));
+        };
         let count = weights.len() as f64;
         prop_assert!(index > 0.0 && index <= 1.0 + TOLERANCE, "{}", index);
         prop_assert!(index >= 1.0 / count - TOLERANCE, "{}", index);
-        prop_assert!(index <= largest_weight(&weights).unwrap_or(0.0) + TOLERANCE);
+        let Some(largest) = largest_weight(&weights) else {
+            return Err(TestCaseError::fail("largest weight missing for positive weights"));
+        };
+        prop_assert!(largest > 0.0 && largest <= 1.0 + TOLERANCE, "{}", largest);
+        prop_assert!(index <= largest + TOLERANCE, "{} > {}", index, largest);
         let effective = effective_position_count(&weights);
         prop_assert!(effective.is_some_and(|effective| close(effective, 1.0 / index)));
         prop_assert!(effective.is_some_and(|effective| effective <= count + TOLERANCE));
+    }
+
+    #[test]
+    fn concentration_is_scale_invariant(
+        weights in prop::collection::vec(-1.0f64..10.0, 0..20),
+        scale in 0.001f64..1000.0,
+    ) {
+        let scaled: Vec<f64> = weights.iter().map(|weight| weight * scale).collect();
+        let same = |left: Option<f64>, right: Option<f64>| match (left, right) {
+            (None, None) => true,
+            (Some(left), Some(right)) => close(left, right),
+            _ => false,
+        };
+        prop_assert!(same(herfindahl_index(&scaled), herfindahl_index(&weights)));
+        prop_assert!(same(effective_position_count(&scaled), effective_position_count(&weights)));
+        prop_assert!(same(largest_weight(&scaled), largest_weight(&weights)));
     }
 
     #[test]
@@ -170,6 +191,7 @@ proptest! {
     ) {
         let positive: Vec<f64> = weights.iter().copied().filter(|weight| *weight > 0.0).collect();
         prop_assert_eq!(herfindahl_index(&weights), herfindahl_index(&positive));
+        prop_assert_eq!(herfindahl_index(&weights).is_none(), positive.is_empty());
         prop_assert_eq!(effective_position_count(&weights).is_none(), positive.is_empty());
         prop_assert_eq!(largest_weight(&weights).is_none(), positive.is_empty());
     }

@@ -220,14 +220,20 @@ pub fn diversification_ratio(asset_returns: &[Vec<f64>], weights: &[f64]) -> Opt
     Some(weighted_asset_volatility / portfolio_volatility)
 }
 
-pub fn herfindahl_index(weights: &[f64]) -> f64 {
-    positive_weights(weights)
-        .map(|weight| weight * weight)
-        .sum()
+pub fn herfindahl_index(weights: &[f64]) -> Option<f64> {
+    let total = positive_weight_total(weights);
+    if total <= 0.0 {
+        return None;
+    }
+    Some(
+        positive_weights(weights)
+            .map(|weight| (weight / total) * (weight / total))
+            .sum(),
+    )
 }
 
 pub fn effective_position_count(weights: &[f64]) -> Option<f64> {
-    let herfindahl_index = herfindahl_index(weights);
+    let herfindahl_index = herfindahl_index(weights)?;
     if herfindahl_index <= 0.0 {
         return None;
     }
@@ -235,7 +241,10 @@ pub fn effective_position_count(weights: &[f64]) -> Option<f64> {
 }
 
 pub fn largest_weight(weights: &[f64]) -> Option<f64> {
-    positive_weights(weights).reduce(f64::max)
+    let total = positive_weight_total(weights);
+    positive_weights(weights)
+        .reduce(f64::max)
+        .map(|largest| largest / total)
 }
 
 fn common_day_count(asset_returns: &[Vec<f64>], weights: &[f64]) -> Option<usize> {
@@ -264,6 +273,10 @@ fn portfolio_variance_is_negligible(
 
 fn positive_weights(weights: &[f64]) -> impl Iterator<Item = f64> + '_ {
     weights.iter().copied().filter(|&weight| weight > 0.0)
+}
+
+fn positive_weight_total(weights: &[f64]) -> f64 {
+    positive_weights(weights).sum()
 }
 
 fn active_returns(daily_returns: &[f64], benchmark_returns: &[f64]) -> Option<Vec<f64>> {

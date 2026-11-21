@@ -79,7 +79,7 @@ fn diversification_ratio_divides_weighted_asset_volatility_by_portfolio_volatili
 
 #[test]
 fn concentration_measures_the_weight_distribution() {
-    assert_close(Some(herfindahl_index(&MAIN_WEIGHTS)), 0.38);
+    assert_close(herfindahl_index(&MAIN_WEIGHTS), 0.38);
     assert_close(effective_position_count(&MAIN_WEIGHTS), 2.6315789473684212);
     assert_close(largest_weight(&MAIN_WEIGHTS), 0.5);
 }
@@ -91,7 +91,7 @@ fn single_asset_portfolio_carries_all_risk_without_diversification() {
     assert_all_close(portfolio_returns(&asset_returns, &weights), &BTC_RETURNS);
     assert_all_close(risk_contributions(&asset_returns, &weights), &[1.0]);
     assert_close(diversification_ratio(&asset_returns, &weights), 1.0);
-    assert_close(Some(herfindahl_index(&weights)), 1.0);
+    assert_close(herfindahl_index(&weights), 1.0);
     assert_close(effective_position_count(&weights), 1.0);
     assert_close(largest_weight(&weights), 1.0);
 }
@@ -125,20 +125,35 @@ fn near_zero_portfolio_variance_counts_as_zero() {
 #[test]
 fn concentration_ignores_zero_and_negative_weights() {
     let with_zero = [0.6, 0.4, 0.0];
-    assert_close(Some(herfindahl_index(&with_zero)), 0.52);
+    assert_close(herfindahl_index(&with_zero), 0.52);
     assert_close(effective_position_count(&with_zero), 1.923076923076923);
     assert_close(largest_weight(&with_zero), 0.6);
 
     let with_negative = [0.7, 0.5, -0.2];
-    assert_close(Some(herfindahl_index(&with_negative)), 0.74);
-    assert_close(effective_position_count(&with_negative), 1.3513513513513513);
-    assert_close(largest_weight(&with_negative), 0.7);
+    assert_close(herfindahl_index(&with_negative), 37.0 / 72.0);
+    assert_close(effective_position_count(&with_negative), 72.0 / 37.0);
+    assert_close(largest_weight(&with_negative), 7.0 / 12.0);
+}
+
+#[test]
+fn concentration_normalizes_weights_that_do_not_sum_to_one() {
+    assert_close(herfindahl_index(&[3.0, 1.0]), 0.625);
+    assert_close(effective_position_count(&[3.0, 1.0]), 1.6);
+    assert_close(largest_weight(&[3.0, 1.0]), 0.75);
+
+    assert_close(herfindahl_index(&[2.0]), 1.0);
+    assert_close(effective_position_count(&[2.0]), 1.0);
+    assert_close(largest_weight(&[2.0]), 1.0);
+
+    assert_close(herfindahl_index(&[0.2, 0.2]), 0.5);
+    assert_close(effective_position_count(&[0.2, 0.2]), 2.0);
+    assert_close(largest_weight(&[0.2, 0.2]), 0.5);
 }
 
 #[test]
 fn concentration_without_positive_weights_is_undefined() {
     for weights in [&[0.0, -0.5][..], &[][..]] {
-        assert_eq!(herfindahl_index(weights), 0.0);
+        assert_eq!(herfindahl_index(weights), None);
         assert_eq!(effective_position_count(weights), None);
         assert_eq!(largest_weight(weights), None);
     }
