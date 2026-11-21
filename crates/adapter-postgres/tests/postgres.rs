@@ -3,9 +3,10 @@ use std::str::FromStr;
 use adapter_postgres::PostgresLedgerStore;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ledger_app::{
-    ledger_summary, preview_event, preview_reversal, record_event, reverse_event, verify_history,
-    AppError, EventDraft, EventFilter, InMemoryLedgerStore, LedgerReader, LedgerStore,
-    LedgerSummary, OsSaltSource, PageRequest, PageSize, StoredEvent, SystemClock, MANUAL_SOURCE,
+    event_detail, ledger_summary, list_events, preview_event, preview_reversal, record_event,
+    reverse_event, verify_history, AppError, DraftRejection, EventDraft, EventFilter,
+    InMemoryLedgerStore, LedgerReader, LedgerStore, LedgerSummary, OsSaltSource, PageRequest,
+    PageSize, StoredEvent, SystemClock, MANUAL_SOURCE,
 };
 use ledger_core::{Event, EventType, LedgerError};
 use ledger_hash::{canonical_payload, chain_hash, leaf_hash, Hash, GENESIS_HASH};
@@ -641,7 +642,9 @@ async fn preview_matches_record_and_rejections_insert_nothing() {
         assert!(
             matches!(
                 result,
-                Err(AppError::Rejected(LedgerError::NegativeCash { seq: 3, .. }))
+                Err(AppError::Rejected(DraftRejection::Rule(
+                    LedgerError::NegativeCash { seq: 3, .. }
+                )))
             ),
             "{result:?}"
         );
@@ -667,11 +670,176 @@ async fn preview_matches_record_and_rejections_insert_nothing() {
     .map(|_| ());
     for result in [previewed, reversed] {
         assert!(
-            matches!(&result, Err(AppError::Rejected(error)) if *error == missing_target),
+            matches!(&result, Err(AppError::Rejected(DraftRejection::Rule(error))) if *error == missing_target),
             "{result:?}"
         );
     }
     assert_eq!(event_row_count(&database).await, rows_before);
+
+    database.drop_database().await;
+}
+
+const ROLES_SQL: &str = include_str!("../../../infra/roles.sql");
+
+fn roles_script(role: &str, password: &str, database: &str) -> String {
+    ROLES_SQL
+        .lines()
+        .filter(|line| !line.starts_with('\\'))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace(":\"runtime_role\"", &format!("\"{role}\""))
+        .replace(":'runtime_password'", &format!("'{password}'"))
+        .replace(":\"DBNAME\"", &format!("\"{database}\""))
+}
+
+async fn connect_as_runtime_role(database: &TestDatabase, role: &str) -> PgPool {
+    let password = Uuid::new_v4().simple().to_string();
+    sqlx::raw_sql(AssertSqlSafe(roles_script(role, &password, &database.name)))
+        .execute(&database.pool)
+        .await
+        .unwrap_or_else(|error| panic!("roles.sql gagal: {error}"));
+    let database_url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|error| panic!("DATABASE_URL hilang: {error}"));
+    let options = PgConnectOptions::from_str(&database_url)
+        .unwrap_or_else(|error| panic!("DATABASE_URL tidak valid: {error}"))
+        .database(&database.name)
+        .username(role)
+        .password(&password);
+    PgPool::connect_with(options)
+        .await
+        .unwrap_or_else(|error| panic!("koneksi runtime gagal: {error}"))
+}
+
+async fn exercise_runtime_role(runtime_pool: PgPool) {
+    let store = PostgresLedgerStore::from_pool(runtime_pool.clone());
+    store
+        .ensure_schema_current()
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    for seq in 1..=5 {
+        record_event(&store, &SystemClock, &OsSaltSource, seed_draft(seq))
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
+    reverse_event(
+        &store,
+        &SystemClock,
+        &OsSaltSource,
+        4,
+        "salah input".to_string(),
+        seed_day(6),
+        MANUAL_SOURCE.to_string(),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("{error}"));
+    let page = list_events(
+        &store,
+        &EventFilter::default(),
+        PageRequest {
+            page: 1,
+            size: PageSize::Ten,
+        },
+    )
+    .await
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(page.total, 6);
+    assert_eq!(
+        event_detail(&store, 4)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"))
+            .reversed_by,
+        Some(6)
+    );
+    assert_eq!(
+        verify_history(&store)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"))
+            .map(|(seq, _)| seq),
+        Some(6)
+    );
+
+    let forbidden = [
+        "UPDATE events SET note = 'diubah' WHERE seq = 1",
+        "DELETE FROM events WHERE seq = 1",
+        "TRUNCATE events",
+        "ALTER TABLE events DISABLE TRIGGER events_no_update_delete",
+        "DROP TABLE events",
+    ];
+    for statement in forbidden {
+        let error = sqlx::query(statement)
+            .execute(&runtime_pool)
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{statement} seharusnya ditolak"));
+        let code = error
+            .as_database_error()
+            .and_then(|database_error| database_error.code())
+            .map(|code| code.to_string());
+        assert_eq!(code.as_deref(), Some("42501"), "{statement}: {error}");
+    }
+    runtime_pool.close().await;
+}
+
+#[tokio::test]
+async fn runtime_role_can_append_and_read_but_not_mutate_or_drop() {
+    let Some(database) = TestDatabase::create().await else {
+        return;
+    };
+    let role = format!("ledger_runtime_test_{}", Uuid::new_v4().simple());
+    let runtime_pool = connect_as_runtime_role(&database, &role).await;
+
+    let outcome = tokio::spawn(exercise_runtime_role(runtime_pool)).await;
+
+    let admin_pool = database.admin_pool.clone();
+    let rows = event_row_count(&database).await;
+    database.drop_database().await;
+    sqlx::query(AssertSqlSafe(format!("DROP ROLE \"{role}\"")))
+        .execute(&admin_pool)
+        .await
+        .unwrap_or_else(|error| panic!("DROP ROLE gagal: {error}"));
+    if let Err(error) = outcome {
+        std::panic::resume_unwind(error.into_panic());
+    }
+    assert_eq!(rows, 6);
+}
+
+#[tokio::test]
+async fn schema_check_reports_a_database_behind_the_application() {
+    let Some(database) = TestDatabase::create_unmigrated().await else {
+        return;
+    };
+    let latest = sqlx::migrate!()
+        .iter()
+        .map(|migration| migration.version)
+        .max()
+        .unwrap();
+
+    let unmigrated = database.store.ensure_schema_current().await;
+    assert!(
+        matches!(unmigrated, Err(AppError::SchemaOutdated { applied: 0, required }) if required == latest),
+        "{unmigrated:?}"
+    );
+
+    sqlx::migrate!()
+        .run_to(latest - 1, &database.pool)
+        .await
+        .unwrap();
+    let behind = database.store.ensure_schema_current().await;
+    assert!(
+        matches!(behind, Err(AppError::SchemaOutdated { applied, required }) if applied == latest - 1 && required == latest),
+        "{behind:?}"
+    );
+    assert_eq!(
+        database.store.applied_versions().await.unwrap(),
+        (1..latest).collect::<Vec<_>>()
+    );
+
+    database.store.migrate().await.unwrap();
+    database.store.ensure_schema_current().await.unwrap();
+    assert_eq!(
+        database.store.applied_versions().await.unwrap(),
+        (1..=latest).collect::<Vec<_>>()
+    );
 
     database.drop_database().await;
 }
