@@ -3,8 +3,8 @@ use std::str::FromStr;
 use chrono::{DateTime, TimeZone, Utc};
 use ledger_app::{
     ledger_summary, preview_event, preview_reversal, record_event, reverse_event, AppError,
-    EventDraft, InMemoryLedgerStore, LedgerStore, LedgerSummary, OsSaltSource, PositionView,
-    StoredEvent, SystemClock, MANUAL_SOURCE,
+    DraftRejection, EventDraft, InMemoryLedgerStore, LedgerStore, LedgerSummary, OsSaltSource,
+    PositionView, StoredEvent, SystemClock, MANUAL_SOURCE,
 };
 use ledger_core::{Event, EventType, LedgerError};
 use ledger_hash::{canonical_payload, chain_hash, leaf_hash, GENESIS_HASH};
@@ -148,11 +148,11 @@ async fn draft_rule_violations_are_rejected_by_record_and_preview() {
         let recorded = record_event(&store, &SystemClock, &OsSaltSource, draft).await;
 
         assert!(
-            matches!(&previewed, Err(AppError::Rejected(error)) if *error == expected),
+            matches!(&previewed, Err(AppError::Rejected(DraftRejection::Rule(error))) if *error == expected),
             "{label}: {previewed:?}"
         );
         assert!(
-            matches!(&recorded, Err(AppError::Rejected(error)) if *error == expected),
+            matches!(&recorded, Err(AppError::Rejected(DraftRejection::Rule(error))) if *error == expected),
             "{label}: {recorded:?}"
         );
         assert_eq!(snapshot(&store).await, stored_before, "{label}");
@@ -209,11 +209,11 @@ async fn reversal_rule_violations_are_rejected_by_reverse_and_preview_reversal()
         .await;
 
         assert!(
-            matches!(&previewed, Err(AppError::Rejected(error)) if *error == expected),
+            matches!(&previewed, Err(AppError::Rejected(DraftRejection::Rule(error))) if *error == expected),
             "#{target_seq}: {previewed:?}"
         );
         assert!(
-            matches!(&reversed, Err(AppError::Rejected(error)) if *error == expected),
+            matches!(&reversed, Err(AppError::Rejected(DraftRejection::Rule(error))) if *error == expected),
             "#{target_seq}: {reversed:?}"
         );
         assert_eq!(snapshot(&store).await, stored_before, "#{target_seq}");
