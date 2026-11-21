@@ -46,13 +46,22 @@ pub struct EventDraft {
     pub source: String,
 }
 
+#[derive(Error, Debug, PartialEq, Eq)]
+pub enum DraftRejection {
+    #[error(transparent)]
+    Rule(#[from] LedgerError),
+
+    #[error(transparent)]
+    Format(#[from] HashError),
+}
+
 #[derive(Error, Debug)]
 pub enum AppError {
     #[error(transparent)]
     Ledger(#[from] LedgerError),
 
     #[error("draft ditolak: {0}")]
-    Rejected(LedgerError),
+    Rejected(DraftRejection),
 
     #[error(transparent)]
     Hash(#[from] HashError),
@@ -71,6 +80,9 @@ pub enum AppError {
 
     #[error("event #{seq} tidak ditemukan")]
     NotFound { seq: u64 },
+
+    #[error("skema database tertinggal: versi {applied}, aplikasi butuh {required}")]
+    SchemaOutdated { applied: i64, required: i64 },
 }
 
 pub trait Clock: Send + Sync {

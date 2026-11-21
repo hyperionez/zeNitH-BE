@@ -1,12 +1,13 @@
 use chrono::{DateTime, SubsecRound, Utc};
-use ledger_core::{replay, Event, EventType, LedgerState};
+use ledger_core::{replay, validate_draft_fields, Event, EventType, LedgerState};
 use ledger_hash::{canonical_payload, chain_hash, leaf_hash, Hash, GENESIS_HASH};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use crate::{
-    AppError, Clock, EventDraft, EventFilter, EventPage, EventPreview, EventView, LedgerReader,
-    LedgerStore, LedgerSummary, PageRequest, PositionView, SaltSource, StoredEvent, MANUAL_SOURCE,
+    AppError, Clock, DraftRejection, EventDraft, EventFilter, EventPage, EventPreview, EventView,
+    LedgerReader, LedgerStore, LedgerSummary, PageRequest, PositionView, SaltSource, StoredEvent,
+    MANUAL_SOURCE,
 };
 
 const STORED_TIMESTAMP_SUBSECOND_DIGITS: u16 = 6;
@@ -22,6 +23,10 @@ fn sequence_number(position: usize) -> u64 {
     u64::try_from(position)
         .unwrap_or(u64::MAX)
         .saturating_add(1)
+}
+
+fn rejected(reason: impl Into<DraftRejection>) -> AppError {
+    AppError::Rejected(reason.into())
 }
 
 struct AdmittedDraft {
@@ -58,10 +63,11 @@ fn admit_draft(
         source: Some(draft.source),
     };
 
+    validate_draft_fields(&event).map_err(rejected)?;
     let mut events_after_append = ledger_events(stored_events);
     events_after_append.push(event.clone());
-    let state_after = replay(&events_after_append).map_err(AppError::Rejected)?;
-    let payload = canonical_payload(&event)?;
+    let state_after = replay(&events_after_append).map_err(rejected)?;
+    let payload = canonical_payload(&event).map_err(rejected)?;
     Ok(AdmittedDraft {
         event,
         payload,
