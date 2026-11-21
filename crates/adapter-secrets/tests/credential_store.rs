@@ -1,4 +1,4 @@
-use adapter_secrets::{CredentialStore, SecretError};
+use adapter_secrets::{CredentialStore, ExposeSecret, SecretError, SecretString};
 use uuid::Uuid;
 
 const MADE_UP_SECRET: &str = "contoh-rahasia-palsu-123";
@@ -30,18 +30,31 @@ fn round_trip_against_os_store() {
     let store = CredentialStore::new("zenith-test");
     let account = format!("round-trip-{}", Uuid::new_v4().simple());
 
-    assert_eq!(store.read(&account).unwrap(), None);
-    store.write(&account, MADE_UP_SECRET).unwrap();
-    assert_eq!(
-        store.read(&account).unwrap().as_deref(),
-        Some(MADE_UP_SECRET)
-    );
-    store.write(&account, "nilai-palsu-kedua").unwrap();
-    assert_eq!(
-        store.read(&account).unwrap().as_deref(),
-        Some("nilai-palsu-kedua")
-    );
+    let read_secret = |account: &str| {
+        store
+            .read(account)
+            .unwrap()
+            .map(|secret| secret.expose_secret().to_string())
+    };
+
+    assert_eq!(read_secret(&account), None);
+    store
+        .write(&account, &SecretString::from(MADE_UP_SECRET))
+        .unwrap();
+    assert_eq!(read_secret(&account).as_deref(), Some(MADE_UP_SECRET));
+    store
+        .write(&account, &SecretString::from("nilai-palsu-kedua"))
+        .unwrap();
+    assert_eq!(read_secret(&account).as_deref(), Some("nilai-palsu-kedua"));
     store.delete(&account).unwrap();
-    assert_eq!(store.read(&account).unwrap(), None);
+    assert_eq!(read_secret(&account), None);
     store.delete(&account).unwrap();
+}
+
+#[test]
+fn secret_values_are_redacted_in_debug_output() {
+    let secret = SecretString::from(MADE_UP_SECRET);
+
+    assert!(!format!("{secret:?}").contains(MADE_UP_SECRET));
+    assert_eq!(secret.expose_secret(), MADE_UP_SECRET);
 }
