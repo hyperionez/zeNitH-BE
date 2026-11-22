@@ -37,6 +37,7 @@ jobs:
       - run: cargo test --workspace --locked
         env:
           DATABASE_URL: postgres://ledger:ledger@localhost:5432/ledger
+          REQUIRE_DB: "1"
 
   supply-chain:
     runs-on: ubuntu-latest
