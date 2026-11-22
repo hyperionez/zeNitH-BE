@@ -23,7 +23,13 @@ struct TestDatabase {
 impl TestDatabase {
     async fn create() -> Option<Self> {
         let Ok(database_url) = std::env::var("DATABASE_URL") else {
-            println!("DATABASE_URL tidak diset, test database dilewati");
+            let required = std::env::var_os("CI").is_some()
+                || std::env::var("REQUIRE_DB").is_ok_and(|value| value == "1");
+            assert!(
+                !required,
+                "DATABASE_URL wajib diset saat CI atau REQUIRE_DB=1; test database tidak boleh dilewati"
+            );
+            eprintln!("PERINGATAN: DATABASE_URL tidak diset, test database DILEWATI");
             return None;
         };
         let admin_pool = PgPool::connect(&database_url)
