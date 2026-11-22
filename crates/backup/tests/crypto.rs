@@ -341,18 +341,59 @@ fn ciphertext_sealed_without_header_aad_is_rejected() {
     );
 }
 
+fn opens_with(sealing: &str, opening: &str) -> Result<Vec<u8>, BackupError> {
+    let bytes = encrypt(PLAINTEXT, &passphrase(sealing), FAST_PARAMS)?;
+    decrypt(&bytes, &passphrase(opening)).map(|plaintext| plaintext.to_vec())
+}
+
 #[test]
-fn current_behaviour_nfc_and_nfd_passphrases_differ_pending_owner_decision() {
-    let nfc = "caf\u{e9}-pagi-sintetis\u{2026}";
-    let nfd = "cafe\u{301}-pagi-sintetis\u{2026}";
-    assert_ne!(nfc.as_bytes(), nfd.as_bytes());
-    let bytes = encrypt(PLAINTEXT, &passphrase(nfc), FAST_PARAMS).unwrap();
+fn nfc_and_nfd_forms_of_a_passphrase_open_the_same_backup() {
+    let equivalent_forms: [&[&str]; 2] = [
+        &[
+            "caf\u{e9}-pagi-sintetis\u{2026}",
+            "cafe\u{301}-pagi-sintetis\u{2026}",
+        ],
+        &[
+            "pha\u{1e69}-ti\u{1ec7}ng-sintetis",
+            "phas\u{323}\u{307}-tie\u{323}\u{302}ng-sintetis",
+            "phas\u{307}\u{323}-tie\u{302}\u{323}ng-sintetis",
+        ],
+    ];
+    for forms in equivalent_forms {
+        assert!(forms.windows(2).all(|pair| pair[0] != pair[1]));
+        for sealing in forms {
+            for opening in forms {
+                assert_eq!(
+                    opens_with(sealing, opening).unwrap().as_slice(),
+                    PLAINTEXT,
+                    "{sealing:?} -> {opening:?}"
+                );
+            }
+        }
+    }
+    for (sealing, opening) in [
+        ("\u{fb01}le-kabut-sintetis", "file-kabut-sintetis"),
+        ("file-kabut-sintetis", "\u{fb01}le-kabut-sintetis"),
+    ] {
+        assert_eq!(
+            opens_with(sealing, opening).unwrap_err(),
+            BackupError::Decrypt,
+            "{sealing:?} -> {opening:?}"
+        );
+    }
+}
+
+#[test]
+fn passphrase_length_is_counted_after_nfc() {
+    let bytes = sealed();
+    let decomposed = "e\u{301}".repeat(MIN_PASSPHRASE_CHARS / 2);
+    assert_eq!(decomposed.chars().count(), MIN_PASSPHRASE_CHARS);
     assert_eq!(
-        decrypt(&bytes, &passphrase(nfd)).unwrap_err(),
-        BackupError::Decrypt
+        encrypt(PLAINTEXT, &passphrase(&decomposed), FAST_PARAMS).unwrap_err(),
+        BackupError::PassphraseTooShort
     );
     assert_eq!(
-        decrypt(&bytes, &passphrase(nfc)).unwrap().as_slice(),
-        PLAINTEXT
+        decrypt(&bytes, &passphrase(&decomposed)).unwrap_err(),
+        BackupError::PassphraseTooShort
     );
 }
