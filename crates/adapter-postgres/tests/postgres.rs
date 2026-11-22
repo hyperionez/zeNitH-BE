@@ -11,67 +11,13 @@ use ledger_app::{
 use ledger_core::{Event, EventType, LedgerError};
 use ledger_hash::{canonical_payload, chain_hash, leaf_hash, Hash, GENESIS_HASH};
 use rust_decimal::Decimal;
-use sqlx::postgres::{PgConnectOptions, PgPool};
+use sqlx::postgres::PgPool;
 use sqlx::AssertSqlSafe;
+
+mod common;
+
+use common::{connect_as_runtime_role, TestDatabase};
 use uuid::Uuid;
-
-struct TestDatabase {
-    admin_pool: PgPool,
-    pool: PgPool,
-    name: String,
-    store: PostgresLedgerStore,
-}
-
-impl TestDatabase {
-    async fn create() -> Option<Self> {
-        let database = Self::create_unmigrated().await?;
-        database
-            .store
-            .migrate()
-            .await
-            .unwrap_or_else(|error| panic!("migrasi gagal: {error}"));
-        Some(database)
-    }
-
-    async fn create_unmigrated() -> Option<Self> {
-        let Ok(database_url) = std::env::var("DATABASE_URL") else {
-            println!("DATABASE_URL tidak diset, test database dilewati");
-            return None;
-        };
-        let admin_pool = PgPool::connect(&database_url)
-            .await
-            .unwrap_or_else(|error| panic!("koneksi admin gagal: {error}"));
-        let name = format!("ledger_test_{}", Uuid::new_v4().simple());
-        sqlx::query(AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
-            .execute(&admin_pool)
-            .await
-            .unwrap_or_else(|error| panic!("CREATE DATABASE gagal: {error}"));
-        let options = PgConnectOptions::from_str(&database_url)
-            .unwrap_or_else(|error| panic!("DATABASE_URL tidak valid: {error}"))
-            .database(&name);
-        let pool = PgPool::connect_with(options)
-            .await
-            .unwrap_or_else(|error| panic!("koneksi database test gagal: {error}"));
-        let store = PostgresLedgerStore::from_pool(pool.clone());
-        Some(Self {
-            admin_pool,
-            pool,
-            name,
-            store,
-        })
-    }
-
-    async fn drop_database(self) {
-        self.pool.close().await;
-        let name = self.name;
-        sqlx::query(AssertSqlSafe(format!(
-            "DROP DATABASE \"{name}\" WITH (FORCE)"
-        )))
-        .execute(&self.admin_pool)
-        .await
-        .unwrap_or_else(|error| panic!("DROP DATABASE gagal: {error}"));
-    }
-}
 
 fn timestamp(offset_microseconds: i64) -> DateTime<Utc> {
     let base = Utc
@@ -677,37 +623,6 @@ async fn preview_matches_record_and_rejections_insert_nothing() {
     assert_eq!(event_row_count(&database).await, rows_before);
 
     database.drop_database().await;
-}
-
-const ROLES_SQL: &str = include_str!("../../../infra/roles.sql");
-
-fn roles_script(role: &str, password: &str, database: &str) -> String {
-    ROLES_SQL
-        .lines()
-        .filter(|line| !line.starts_with('\\'))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .replace(":\"runtime_role\"", &format!("\"{role}\""))
-        .replace(":'runtime_password'", &format!("'{password}'"))
-        .replace(":\"DBNAME\"", &format!("\"{database}\""))
-}
-
-async fn connect_as_runtime_role(database: &TestDatabase, role: &str) -> PgPool {
-    let password = Uuid::new_v4().simple().to_string();
-    sqlx::raw_sql(AssertSqlSafe(roles_script(role, &password, &database.name)))
-        .execute(&database.pool)
-        .await
-        .unwrap_or_else(|error| panic!("roles.sql gagal: {error}"));
-    let database_url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|error| panic!("DATABASE_URL hilang: {error}"));
-    let options = PgConnectOptions::from_str(&database_url)
-        .unwrap_or_else(|error| panic!("DATABASE_URL tidak valid: {error}"))
-        .database(&database.name)
-        .username(role)
-        .password(&password);
-    PgPool::connect_with(options)
-        .await
-        .unwrap_or_else(|error| panic!("koneksi runtime gagal: {error}"))
 }
 
 async fn exercise_runtime_role(runtime_pool: PgPool) {
