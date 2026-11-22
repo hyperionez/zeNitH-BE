@@ -102,9 +102,13 @@ Yang tidak dijamin: kebenaran isi transaksi (itu tugas rekonsiliasi), record yan
 crates/
   ledger-core/       replay, validasi, aturan average cost
   ledger-hash/       payload kanonik, keccak256, Merkle, bukti
-  ledger-app/        use case + port (LedgerStore, Clock, SaltSource)
-  adapter-postgres/  implementasi LedgerStore, migration
-infra/               compose untuk database lokal
+  ledger-app/        use case + port (LedgerStore, PriceStore, PriceSource, SettingsStore, Clock, SaltSource)
+  adapter-postgres/  implementasi LedgerStore, PriceStore, SettingsStore, migration
+  adapter-prices/    harga per jam: Binance klines, fallback CoinGecko
+  backup/            backup terenkripsi (Argon2id + AES-256-GCM), file dan rotasi
+bins/
+  ledger-restore/    pulihkan backup ke database baru lalu verifikasi chain
+infra/               compose, roles.sql (sekali), grants.sql (ulang setelah tiap migration)
 spec/
   fixtures/          kasus replay (ledger-v1, ledger-v2) dari oracle Python
   test-vectors/      test vector hashing
@@ -126,6 +130,23 @@ cp infra/.env.example infra/.env
 docker compose -f infra/compose.yaml --env-file infra/.env up -d
 DATABASE_URL=postgres://<user>:<password>@localhost:5432/<db> cargo test --workspace
 ```
+
+## Backup dan restore
+
+Backup berisi semua event persis seperti tersimpan (seq, field, salt, hash) dan baris `settings`. Harga tidak ikut karena bisa diambil ulang.
+
+- File `zenith-backup-YYYYMMDDTHHMMSSZ.zbk` (UTC) ditulis ke folder pilihan pengguna, misalnya folder yang disinkron ke cloud. Backup otomatis dibuat saat aplikasi dibuka bila backup terbaru berumur lebih dari 24 jam; 30 file terbaru disimpan, file lain yang bukan milik zeNitH tidak disentuh.
+- Isi file dienkripsi AES-256-GCM dengan kunci dari passphrase (minimal 12 karakter) lewat Argon2id. Header (magic, versi, parameter Argon2, salt, nonce) ikut diautentikasi. Passphrase hilang berarti backup tidak bisa dibuka.
+- Backup hanya dibuat dari chain yang lolos verifikasi, dan saat dibuka chain diverifikasi ulang.
+
+Restore memakai kredensial pemilik database, tidak pernah menulis ke database aktif:
+
+```
+DATABASE_URL=postgres://<owner>:<password>@localhost:5432/postgres \
+  cargo run -p ledger-restore -- <file.zbk> [--target-db ledger_restore_<akhiran>]
+```
+
+`ledger-restore` meminta passphrase tanpa echo (atau membacanya dari stdin bila bukan terminal), mendekripsi dan memverifikasi file, membuat database baru `ledger_restore_<akhiran>` (default: waktu UTC), menjalankan migration, menyalin event dan pengaturan, lalu memverifikasi ulang chain, jumlah event, dan head. Bila ada langkah yang gagal setelah database dibuat, database itu dihapus lagi. Setelah berhasil: arahkan aplikasi ke database baru (atau ganti namanya secara manual) dan jalankan ulang `infra/grants.sql` terhadapnya.
 
 ## Lisensi
 
