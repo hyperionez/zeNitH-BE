@@ -15,6 +15,7 @@ use rust_decimal::Decimal;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
 pub mod files;
@@ -29,6 +30,7 @@ const SALT_BYTES: usize = 16;
 const NONCE_BYTES: usize = 12;
 const TAG_BYTES: usize = 16;
 const KEY_BYTES: usize = 32;
+const NFC_MAX_UTF8_EXPANSION: usize = 3;
 const VERSION_OFFSET: usize = MAGIC.len();
 const PARAMS_OFFSET: usize = VERSION_OFFSET + 1;
 const SALT_OFFSET: usize = PARAMS_OFFSET + 12;
@@ -235,11 +237,16 @@ struct PayloadVersion {
     format_version: u32,
 }
 
-fn check_passphrase(passphrase: &SecretString) -> Result<(), BackupError> {
-    if passphrase.expose_secret().chars().count() < MIN_PASSPHRASE_CHARS {
+fn check_passphrase(passphrase: &SecretString) -> Result<Zeroizing<String>, BackupError> {
+    let raw = passphrase.expose_secret();
+    let mut normalized = Zeroizing::new(String::with_capacity(
+        raw.len().saturating_mul(NFC_MAX_UTF8_EXPANSION),
+    ));
+    normalized.extend(raw.nfc());
+    if normalized.chars().count() < MIN_PASSPHRASE_CHARS {
         return Err(BackupError::PassphraseTooShort);
     }
-    Ok(())
+    Ok(normalized)
 }
 
 #[cfg(test)]
@@ -252,7 +259,7 @@ fn exceeds_max_backup_bytes(len: usize) -> bool {
 }
 
 fn derive_key(
-    passphrase: &SecretString,
+    passphrase: &str,
     salt: &[u8],
     params: KdfParams,
 ) -> Result<Zeroizing<[u8; KEY_BYTES]>, BackupError> {
@@ -270,7 +277,7 @@ fn derive_key(
     .map_err(|_| BackupError::ParamsOutOfBounds)?;
     let mut key = Zeroizing::new([0u8; KEY_BYTES]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, argon2_params)
-        .hash_password_into(passphrase.expose_secret().as_bytes(), salt, key.as_mut())
+        .hash_password_into(passphrase.as_bytes(), salt, key.as_mut())
         .map_err(|_| BackupError::ParamsOutOfBounds)?;
     Ok(key)
 }
@@ -292,7 +299,14 @@ pub fn encrypt(
     passphrase: &SecretString,
     params: KdfParams,
 ) -> Result<Vec<u8>, BackupError> {
-    check_passphrase(passphrase)?;
+    seal(plaintext, &check_passphrase(passphrase)?, params)
+}
+
+fn seal(
+    plaintext: &[u8],
+    normalized_passphrase: &str,
+    params: KdfParams,
+) -> Result<Vec<u8>, BackupError> {
     if plaintext.len() > MAX_BACKUP_BYTES - HEADER_BYTES - TAG_BYTES {
         return Err(BackupError::TooLarge);
     }
@@ -300,7 +314,7 @@ pub fn encrypt(
     let mut nonce = [0u8; NONCE_BYTES];
     getrandom::fill(&mut salt).map_err(|error| BackupError::Randomness(error.to_string()))?;
     getrandom::fill(&mut nonce).map_err(|error| BackupError::Randomness(error.to_string()))?;
-    let key = derive_key(passphrase, &salt, params)?;
+    let key = derive_key(normalized_passphrase, &salt, params)?;
 
     let mut bytes = Vec::with_capacity(HEADER_BYTES + plaintext.len() + TAG_BYTES);
     bytes.extend_from_slice(&MAGIC);
@@ -327,7 +341,7 @@ pub fn decrypt(bytes: &[u8], passphrase: &SecretString) -> Result<Zeroizing<Vec<
     if exceeds_max_backup_bytes(bytes.len()) {
         return Err(BackupError::TooLarge);
     }
-    check_passphrase(passphrase)?;
+    let normalized_passphrase = check_passphrase(passphrase)?;
     if bytes.get(..MAGIC.len()) != Some(MAGIC.as_slice()) {
         return Err(BackupError::BadMagic);
     }
@@ -351,7 +365,11 @@ pub fn decrypt(bytes: &[u8], passphrase: &SecretString) -> Result<Zeroizing<Vec<
     let (header, ciphertext) = bytes.split_at(HEADER_BYTES);
     let nonce = <[u8; NONCE_BYTES]>::try_from(&header[NONCE_OFFSET..])
         .map_err(|_| BackupError::Malformed("header terpotong".to_string()))?;
-    let key = derive_key(passphrase, &header[SALT_OFFSET..NONCE_OFFSET], params)?;
+    let key = derive_key(
+        &normalized_passphrase,
+        &header[SALT_OFFSET..NONCE_OFFSET],
+        params,
+    )?;
     cipher(&key)?
         .decrypt(
             &Nonce::from(nonce),
@@ -392,7 +410,7 @@ pub async fn create_backup(
     clock: &impl Clock,
     passphrase: &SecretString,
 ) -> Result<Vec<u8>, BackupError> {
-    check_passphrase(passphrase)?;
+    let normalized_passphrase = check_passphrase(passphrase)?;
     let source_error = |error: AppError| BackupError::Source(error.to_string());
     let events = ledger.export_events().await.map_err(source_error)?;
     let head = verify_exported_events(&events)?;
@@ -409,7 +427,7 @@ pub async fn create_backup(
     let plaintext = Zeroizing::new(
         serde_json::to_vec(&payload).map_err(|error| BackupError::Malformed(error.to_string()))?,
     );
-    encrypt(&plaintext, passphrase, KdfParams::DEFAULT)
+    seal(&plaintext, &normalized_passphrase, KdfParams::DEFAULT)
 }
 
 fn malformed_json(error: &serde_json::Error) -> BackupError {
