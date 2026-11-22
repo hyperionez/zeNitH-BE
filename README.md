@@ -137,6 +137,7 @@ Backup berisi semua event persis seperti tersimpan (seq, field, salt, hash) dan 
 
 - File `zenith-backup-YYYYMMDDTHHMMSSZ.zbk` (UTC) ditulis ke folder pilihan pengguna, misalnya folder yang disinkron ke cloud. Backup otomatis dibuat saat aplikasi dibuka bila backup terbaru berumur lebih dari 24 jam; 30 file terbaru disimpan, file lain yang bukan milik zeNitH tidak disentuh.
 - Isi file dienkripsi AES-256-GCM dengan kunci dari passphrase (minimal 12 karakter) lewat Argon2id. Header (magic, versi, parameter Argon2, salt, nonce) ikut diautentikasi. Passphrase hilang berarti backup tidak bisa dibuka.
+- Passphrase dinormalisasi ke Unicode NFC sebelum dicek panjangnya dan dipakai Argon2id, jadi bentuk NFC dan NFD dari passphrase yang sama membuka backup yang sama.
 - Backup hanya dibuat dari chain yang lolos verifikasi, dan saat dibuka chain diverifikasi ulang.
 
 Restore memakai kredensial pemilik database, tidak pernah menulis ke database aktif:
