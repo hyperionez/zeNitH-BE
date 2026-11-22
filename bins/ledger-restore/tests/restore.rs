@@ -581,6 +581,7 @@ async fn binary_reads_the_passphrase_from_stdin_exactly() {
     let dir = tempfile::TempDir::new().unwrap();
     let spaced = "  pulau-kabut-berspasi  ";
     let non_ascii = "kunci-\u{f1}and\u{fa}-\u{65e5}\u{672c}-\u{e9}t\u{e9}";
+    let non_ascii_nfd = "kunci-n\u{303}andu\u{301}-\u{65e5}\u{672c}-e\u{301}te\u{301}";
     let plain_file = backup_file(&source, dir.path()).await;
     let spaced_file = backup_file_with(&source, dir.path(), spaced, "berspasi.zbk").await;
     let non_ascii_file = backup_file_with(&source, dir.path(), non_ascii, "unicode.zbk").await;
@@ -589,7 +590,8 @@ async fn binary_reads_the_passphrase_from_stdin_exactly() {
     let spaced_line = format!("{spaced}\n");
     let trimmed_line = format!("{}\n", spaced.trim());
     let non_ascii_line = format!("{non_ascii}\n");
-    let cases: [(&str, &str, Option<&[u8]>, bool); 7] = [
+    let non_ascii_nfd_line = format!("{non_ascii_nfd}\n");
+    let cases: [(&str, &str, Option<&[u8]>, bool); 8] = [
         ("crlf", &plain_file, Some(crlf.as_bytes()), true),
         (
             "tanpa newline",
@@ -613,6 +615,12 @@ async fn binary_reads_the_passphrase_from_stdin_exactly() {
             "non-ascii",
             &non_ascii_file,
             Some(non_ascii_line.as_bytes()),
+            true,
+        ),
+        (
+            "nfd untuk backup nfc",
+            &non_ascii_file,
+            Some(non_ascii_nfd_line.as_bytes()),
             true,
         ),
         ("stdin kosong", &plain_file, Some(b""), false),
@@ -640,7 +648,7 @@ async fn binary_reads_the_passphrase_from_stdin_exactly() {
             assert_eq!(output.status.code(), Some(1), "{label}: {stderr}");
             assert!(!stderr.contains("panicked"), "{label}: {stderr}");
         }
-        for secret in [PASSPHRASE, spaced.trim(), non_ascii] {
+        for secret in [PASSPHRASE, spaced.trim(), non_ascii, non_ascii_nfd] {
             assert!(!stderr.contains(secret), "{label}: {secret} bocor");
         }
     }
