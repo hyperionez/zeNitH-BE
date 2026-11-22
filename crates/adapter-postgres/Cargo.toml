@@ -12,6 +12,7 @@ ledger-core.workspace = true
 ledger-hash.workspace = true
 chrono.workspace = true
 rust_decimal.workspace = true
+serde_json.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
 

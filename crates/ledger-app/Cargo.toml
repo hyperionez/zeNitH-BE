@@ -7,6 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+analytics.workspace = true
+futures-util.workspace = true
 ledger-core.workspace = true
 ledger-hash.workspace = true
 chrono.workspace = true
