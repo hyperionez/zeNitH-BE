@@ -222,9 +222,14 @@ pub async fn health(reader: &impl LedgerReader) -> Result<(), AppError> {
 }
 
 pub async fn verify_history(store: &impl LedgerStore) -> Result<Option<(u64, Hash)>, AppError> {
-    let stored_events = store.load_all().await?;
-    verify_chain(&stored_events)?;
-    Ok(chain_head(&stored_events))
+    verify_stored_events(&store.load_all().await?)
+}
+
+pub fn verify_stored_events(
+    stored_events: &[StoredEvent],
+) -> Result<Option<(u64, Hash)>, AppError> {
+    verify_chain(stored_events)?;
+    Ok(chain_head(stored_events))
 }
 
 fn verify_chain(stored_events: &[StoredEvent]) -> Result<LedgerState, AppError> {
