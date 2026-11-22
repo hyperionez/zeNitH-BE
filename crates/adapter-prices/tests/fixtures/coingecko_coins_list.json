@@ -1,0 +1,27 @@
+[
+ {
+  "id": "bitcoin",
+  "symbol": "btc",
+  "name": "Bitcoin"
+ },
+ {
+  "id": "alpha-token",
+  "symbol": "aaa",
+  "name": "Alpha Token"
+ },
+ {
+  "id": "beta-one",
+  "symbol": "bbb",
+  "name": "Beta One"
+ },
+ {
+  "id": "beta-two",
+  "symbol": "bbb",
+  "name": "Beta Two"
+ },
+ {
+  "id": "../coins/list",
+  "symbol": "ccc",
+  "name": "Hostile Id"
+ }
+]
