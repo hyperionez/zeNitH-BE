@@ -1,11 +1,15 @@
+use std::collections::BTreeMap;
 use std::fmt::Display;
 
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use ledger_app::{
-    AppError, EventFilter, EventPage, EventView, LedgerReader, LedgerStore, PageRequest,
-    StoredEvent,
+    day_start, AppError, EventFilter, EventPage, EventView, ExportedEvent, HourRange, HourlyClose,
+    LedgerExport, LedgerReader, LedgerStore, PageRequest, PriceInterval, PricePoint, PriceStore,
+    Settings, SettingsStore, StoredEvent, DAILY_CLOSE_HOUR,
 };
 use ledger_core::{Event, EventType};
 use ledger_hash::HASH_VERSION;
+use rust_decimal::Decimal;
 use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{PgConnection, Row};
@@ -14,6 +18,12 @@ static MIGRATOR: Migrator = sqlx::migrate!();
 
 const SELECT_APPLIED_MIGRATIONS: &str =
     "SELECT version, checksum FROM _sqlx_migrations WHERE success ORDER BY version";
+
+pub const RESTORE_TARGET_NOT_EMPTY: &str = "database tujuan restore harus kosong";
+
+const SQLSTATE_OPEN: &str = " [SQLSTATE ";
+const SQLSTATE_CLOSE: char = ']';
+const SQLSTATE_CHARS: usize = 5;
 
 const LEDGER_LOCK_CLASS: i32 = i32::from_be_bytes(*b"ldgr");
 const LEDGER_STREAM_LOCK: i32 = i32::from_be_bytes(*b"evts");
@@ -52,10 +62,23 @@ const SELECT_ALL_EVENTS: &str =
      asset, quantity, price_usd, amount_usd, fee_usd, source, note, reverses_seq, \
      salt, leaf_hash, chain_hash FROM events ORDER BY seq";
 
+const SELECT_EXPORTED_EVENTS: &str =
+    "SELECT seq, event_id, type::text AS event_type, occurred_at, recorded_at,      asset, quantity, price_usd, amount_usd, fee_usd, source, note, reverses_seq,      hash_version, salt, leaf_hash, chain_hash FROM events ORDER BY seq";
+
 const INSERT_EVENT: &str = "INSERT INTO events (seq, event_id, type, occurred_at, recorded_at, \
      asset, quantity, price_usd, amount_usd, fee_usd, source, note, reverses_seq, \
      hash_version, salt, leaf_hash, chain_hash) \
      VALUES ($1, $2, $3::text::event_type, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)";
+
+const INSERT_CLOSES: &str = "INSERT INTO prices_1h (asset, hour_start, close, source)      SELECT $1, batch.hour_start, batch.close, $4      FROM unnest($2::timestamptz[], $3::numeric[]) AS batch(hour_start, close)      ON CONFLICT DO NOTHING";
+
+const SELECT_DAILY_CLOSES: &str = "SELECT (hour_start AT TIME ZONE 'UTC')::date AS day, close      FROM prices_1h WHERE asset = $1 AND hour_start >= $2 AND hour_start < $3      AND extract(hour FROM hour_start AT TIME ZONE 'UTC') = $4 ORDER BY hour_start";
+
+const SELECT_PRICE_SERIES: &str = "SELECT date_bin($2::text::interval, hour_start, $5) AS bucket_start,      (array_agg(close ORDER BY hour_start DESC))[1] AS close      FROM prices_1h WHERE asset = $1 AND hour_start >= $3 AND hour_start < $4      GROUP BY bucket_start ORDER BY bucket_start";
+
+const SELECT_SETTINGS: &str = "SELECT risk_free_rate, benchmark_asset, target_allocation::text,      backup_target, backup_interval_hours FROM settings WHERE singleton";
+
+const UPSERT_SETTINGS: &str = "INSERT INTO settings (singleton, risk_free_rate, benchmark_asset,      target_allocation, backup_target, backup_interval_hours)      VALUES (TRUE, $1, $2, $3::jsonb, $4, $5)      ON CONFLICT (singleton) DO UPDATE SET risk_free_rate = EXCLUDED.risk_free_rate,      benchmark_asset = EXCLUDED.benchmark_asset, target_allocation = EXCLUDED.target_allocation,      backup_target = EXCLUDED.backup_target,      backup_interval_hours = EXCLUDED.backup_interval_hours, updated_at = now()";
 
 #[derive(Debug, Clone)]
 pub struct PostgresLedgerStore {
@@ -110,6 +133,33 @@ impl PostgresLedgerStore {
         Ok(())
     }
 
+    pub async fn restore_ledger(
+        &self,
+        events: &[ExportedEvent],
+        settings: &Settings,
+    ) -> Result<(), AppError> {
+        settings.validate()?;
+        let mut transaction = self.pool.begin().await.map_err(database_error)?;
+        lock_ledger(&mut transaction).await?;
+        let existing: i64 = sqlx::query_scalar("SELECT count(*) FROM events")
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(database_error)?;
+        if existing != 0 {
+            return Err(AppError::Store(RESTORE_TARGET_NOT_EMPTY.to_string()));
+        }
+        for exported in events {
+            insert_event(
+                &mut transaction,
+                &exported.stored_event,
+                exported.hash_version,
+            )
+            .await?;
+        }
+        upsert_settings(&mut transaction, settings).await?;
+        transaction.commit().await.map_err(database_error)
+    }
+
     async fn applied_migrations(&self) -> Result<Vec<(i64, Vec<u8>)>, AppError> {
         let table_exists: bool =
             sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
@@ -137,17 +187,30 @@ impl LedgerStore for PostgresLedgerStore {
         F: FnOnce(&[StoredEvent]) -> Result<StoredEvent, AppError> + Send,
     {
         let mut transaction = self.pool.begin().await.map_err(store_error)?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
-            .bind(LEDGER_LOCK_CLASS)
-            .bind(LEDGER_STREAM_LOCK)
-            .execute(&mut *transaction)
-            .await
-            .map_err(store_error)?;
+        lock_ledger(&mut transaction).await?;
         let stored_events = load_events(&mut transaction).await?;
         let next = build_next(&stored_events)?;
-        insert_event(&mut transaction, &next).await?;
+        insert_event(&mut transaction, &next, HASH_VERSION).await?;
         transaction.commit().await.map_err(store_error)?;
         Ok(next)
+    }
+}
+
+impl LedgerExport for PostgresLedgerStore {
+    async fn export_events(&self) -> Result<Vec<ExportedEvent>, AppError> {
+        let rows = sqlx::query(SELECT_EXPORTED_EVENTS)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(store_error)?;
+        rows.iter()
+            .map(|row| {
+                let hash_version: i16 = row.try_get("hash_version").map_err(store_error)?;
+                Ok(ExportedEvent {
+                    stored_event: stored_event_from_row(row)?,
+                    hash_version: u32::try_from(hash_version).map_err(store_error)?,
+                })
+            })
+            .collect()
     }
 }
 
@@ -222,6 +285,151 @@ impl LedgerReader for PostgresLedgerStore {
     }
 }
 
+impl PriceStore for PostgresLedgerStore {
+    async fn last_stored_hour(&self, asset: &str) -> Result<Option<DateTime<Utc>>, AppError> {
+        sqlx::query_scalar("SELECT max(hour_start) FROM prices_1h WHERE asset = $1")
+            .bind(asset)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn insert_closes(
+        &self,
+        asset: &str,
+        source: &str,
+        closes: &[HourlyClose],
+    ) -> Result<u64, AppError> {
+        let hours: Vec<DateTime<Utc>> = closes.iter().map(|close| close.hour_start).collect();
+        let values: Vec<Decimal> = closes.iter().map(|close| close.close).collect();
+        let result = sqlx::query(INSERT_CLOSES)
+            .bind(asset)
+            .bind(hours)
+            .bind(values)
+            .bind(source)
+            .execute(&self.pool)
+            .await
+            .map_err(store_error)?;
+        Ok(result.rows_affected())
+    }
+
+    async fn latest_close(&self, asset: &str) -> Result<Option<HourlyClose>, AppError> {
+        let row: Option<(DateTime<Utc>, Decimal)> = sqlx::query_as(
+            "SELECT hour_start, close FROM prices_1h WHERE asset = $1              ORDER BY hour_start DESC LIMIT 1",
+        )
+        .bind(asset)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(store_error)?;
+        Ok(row.map(|(hour_start, close)| HourlyClose { hour_start, close }))
+    }
+
+    async fn daily_closes(
+        &self,
+        asset: &str,
+        first_day: NaiveDate,
+        last_day: NaiveDate,
+    ) -> Result<BTreeMap<NaiveDate, Decimal>, AppError> {
+        let rows: Vec<(NaiveDate, Decimal)> = sqlx::query_as(SELECT_DAILY_CLOSES)
+            .bind(asset)
+            .bind(day_start(first_day))
+            .bind(day_start(last_day) + Duration::days(1))
+            .bind(f64::from(DAILY_CLOSE_HOUR))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(store_error)?;
+        Ok(rows.into_iter().collect())
+    }
+
+    async fn price_series(
+        &self,
+        asset: &str,
+        interval: PriceInterval,
+        range: HourRange,
+    ) -> Result<Vec<PricePoint>, AppError> {
+        let rows: Vec<(DateTime<Utc>, Decimal)> = sqlx::query_as(SELECT_PRICE_SERIES)
+            .bind(asset)
+            .bind(interval.postgres_interval())
+            .bind(range.start())
+            .bind(range.end())
+            .bind(PriceInterval::bucket_origin())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(store_error)?;
+        Ok(rows
+            .into_iter()
+            .map(|(bucket_start, close)| PricePoint {
+                bucket_start,
+                close,
+            })
+            .collect())
+    }
+}
+
+type SettingsRow = (Decimal, String, String, Option<String>, Option<i32>);
+
+impl SettingsStore for PostgresLedgerStore {
+    async fn load_settings(&self) -> Result<Settings, AppError> {
+        let row: Option<SettingsRow> = sqlx::query_as(SELECT_SETTINGS)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(store_error)?;
+        let Some((risk_free_rate, benchmark_asset, targets, backup_target, interval)) = row else {
+            return Ok(Settings::default());
+        };
+        let settings = Settings {
+            risk_free_rate,
+            benchmark_asset,
+            target_allocation: serde_json::from_str(&targets).map_err(store_error)?,
+            backup_target,
+            backup_interval_hours: interval
+                .map(u32::try_from)
+                .transpose()
+                .map_err(store_error)?,
+        };
+        settings.validate()?;
+        Ok(settings)
+    }
+
+    async fn save_settings(&self, settings: &Settings) -> Result<(), AppError> {
+        settings.validate()?;
+        let mut connection = self.pool.acquire().await.map_err(store_error)?;
+        upsert_settings(&mut connection, settings).await
+    }
+}
+
+async fn upsert_settings(
+    connection: &mut PgConnection,
+    settings: &Settings,
+) -> Result<(), AppError> {
+    let targets = serde_json::to_string(&settings.target_allocation).map_err(store_error)?;
+    let interval = settings
+        .backup_interval_hours
+        .map(i32::try_from)
+        .transpose()
+        .map_err(store_error)?;
+    sqlx::query(UPSERT_SETTINGS)
+        .bind(settings.risk_free_rate)
+        .bind(&settings.benchmark_asset)
+        .bind(targets)
+        .bind(settings.backup_target.as_deref())
+        .bind(interval)
+        .execute(&mut *connection)
+        .await
+        .map_err(database_error)?;
+    Ok(())
+}
+
+async fn lock_ledger(connection: &mut PgConnection) -> Result<(), AppError> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+        .bind(LEDGER_LOCK_CLASS)
+        .bind(LEDGER_STREAM_LOCK)
+        .execute(&mut *connection)
+        .await
+        .map_err(database_error)?;
+    Ok(())
+}
+
 fn event_view_from_row(row: &PgRow) -> Result<EventView, AppError> {
     let reversed_by: Option<i64> = row.try_get("reversed_by").map_err(store_error)?;
     Ok(EventView {
@@ -241,6 +449,7 @@ async fn load_events(connection: &mut PgConnection) -> Result<Vec<StoredEvent>, 
 async fn insert_event(
     connection: &mut PgConnection,
     stored_event: &StoredEvent,
+    hash_version: u32,
 ) -> Result<(), AppError> {
     let event = &stored_event.event;
     let seq = event.seq;
@@ -250,7 +459,7 @@ async fn insert_event(
     let recorded_at = event.recorded_at.ok_or_else(|| missing("recorded_at"))?;
     let source = event.source.as_deref().ok_or_else(|| missing("source"))?;
     let reverses_seq = event.reverses_seq.map(to_database_seq).transpose()?;
-    let hash_version = i16::try_from(HASH_VERSION).map_err(store_error)?;
+    let hash_version = i16::try_from(hash_version).map_err(store_error)?;
 
     sqlx::query(INSERT_EVENT)
         .bind(to_database_seq(seq)?)
@@ -272,7 +481,7 @@ async fn insert_event(
         .bind(stored_event.chain_hash.as_slice())
         .execute(&mut *connection)
         .await
-        .map_err(store_error)?;
+        .map_err(database_error)?;
     Ok(())
 }
 
@@ -349,6 +558,29 @@ fn store_error(error: impl Display) -> AppError {
     AppError::Store(error.to_string())
 }
 
+fn database_error(error: sqlx::Error) -> AppError {
+    match error
+        .as_database_error()
+        .and_then(|database| database.code())
+    {
+        Some(code) => AppError::Store(format!("{error}{SQLSTATE_OPEN}{code}{SQLSTATE_CLOSE}")),
+        None => store_error(error),
+    }
+}
+
+pub fn sqlstate(error: &AppError) -> Option<&str> {
+    let AppError::Store(message) = error else {
+        return None;
+    };
+    message
+        .strip_suffix(SQLSTATE_CLOSE)?
+        .rsplit_once(SQLSTATE_OPEN)
+        .map(|(_, code)| code)
+        .filter(|code| {
+            code.len() == SQLSTATE_CHARS && code.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,5 +606,23 @@ mod tests {
             assert_eq!(parse_event_type(name).unwrap(), event_type);
         }
         assert!(parse_event_type("BURN").is_err());
+    }
+
+    #[test]
+    fn sqlstate_is_read_only_from_the_trailing_marker() {
+        let tagged = AppError::Store("ditolak [SQLSTATE 23505]".to_string());
+        assert_eq!(sqlstate(&tagged), Some("23505"));
+        for message in [
+            "ditolak",
+            "ditolak [SQLSTATE 2350]",
+            "ditolak [SQLSTATE 23505] lagi",
+            "ditolak [SQLSTATE 23-05]",
+        ] {
+            assert_eq!(sqlstate(&AppError::Store(message.to_string())), None);
+        }
+        assert_eq!(
+            sqlstate(&AppError::InvalidSettings("[SQLSTATE 23505]".to_string())),
+            None
+        );
     }
 }
