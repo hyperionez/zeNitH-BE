@@ -7,19 +7,40 @@ use rust_decimal::Decimal;
 use thiserror::Error;
 
 mod in_memory;
+mod market;
 mod query;
+mod risk;
 mod system;
 mod use_cases;
+mod valuation;
 
-pub use in_memory::InMemoryLedgerStore;
+pub use in_memory::{InMemoryLedgerStore, InMemoryPriceStore, InMemorySettingsStore};
+pub use market::{
+    clip_untrusted, daily_close_hour, day_start, hour_floor, is_hour_aligned,
+    validate_asset_symbol, validate_source_name, FallbackPriceSource, HourRange, HourlyClose,
+    PriceInterval, PricePoint, PriceSource, PriceStore, Settings, SettingsStore, SourcedCloses,
+    BACKFILL_DAYS, DAILY_CLOSE_HOUR, DEFAULT_BENCHMARK_ASSET, MAX_ASSET_SYMBOL_BYTES,
+    MAX_BACKUP_INTERVAL_HOURS, MAX_BACKUP_TARGET_BYTES, MAX_CONCURRENT_PRICE_FETCHES,
+    MAX_SOURCE_NAME_BYTES, MAX_TARGET_ALLOCATION_ENTRIES, MAX_UNTRUSTED_TEXT_CHARS, PRICE_CEILING,
+    PRICE_DECIMAL_PLACES, SETTINGS_RATE_DECIMAL_PLACES, USD_CASH_ASSET,
+};
 pub use query::{
     EventFilter, EventPage, EventPreview, EventView, LedgerSummary, PageRequest, PageSize,
     PositionView, MAX_FILTER_TEXT_BYTES,
 };
+pub use risk::{
+    asset_daily_returns, daily_time_weighted_returns, first_event_day, risk_report,
+    AnalyticsReturns, BenchmarkMetrics, DailyCloses, DailyReturn, EquityPoint, ForwardRisk,
+    HistoricalRisk, PerformanceMetrics, RiskReport, RiskWindow, Undefined, WeightedAsset,
+};
 pub use system::{OsSaltSource, SystemClock};
 pub use use_cases::{
     current_state, event_detail, health, ledger_summary, list_events, preview_event,
-    preview_reversal, record_event, reverse_event, verify_history,
+    preview_reversal, record_event, reverse_event, verify_history, verify_stored_events,
+};
+pub use valuation::{
+    allocation_drift, load_settings, price_series, refresh_prices, update_settings, valuation,
+    AllocationDrift, AssetRefresh, HoldingValuation, PriceRefreshReport, RefreshOutcome, Valuation,
 };
 
 pub const MANUAL_SOURCE: &str = "manual";
@@ -30,6 +51,12 @@ pub struct StoredEvent {
     pub salt: Hash,
     pub leaf_hash: Hash,
     pub chain_hash: Hash,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportedEvent {
+    pub stored_event: StoredEvent,
+    pub hash_version: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +108,12 @@ pub enum AppError {
     #[error("event #{seq} tidak ditemukan")]
     NotFound { seq: u64 },
 
+    #[error("sumber harga gagal: {0}")]
+    PriceSource(String),
+
+    #[error("pengaturan tidak sah: {0}")]
+    InvalidSettings(String),
+
     #[error("skema database tertinggal: versi {applied}, aplikasi butuh {required}")]
     SchemaOutdated { applied: i64, required: i64 },
 }
@@ -117,4 +150,8 @@ pub trait LedgerReader: Send + Sync {
         filter: &EventFilter,
         page: PageRequest,
     ) -> impl Future<Output = Result<EventPage, AppError>> + Send;
+}
+
+pub trait LedgerExport: Send + Sync {
+    fn export_events(&self) -> impl Future<Output = Result<Vec<ExportedEvent>, AppError>> + Send;
 }
