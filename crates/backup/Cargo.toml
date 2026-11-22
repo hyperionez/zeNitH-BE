@@ -1,0 +1,32 @@
+[package]
+name = "backup"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ledger-app.workspace = true
+ledger-core.workspace = true
+ledger-hash.workspace = true
+aes-gcm.workspace = true
+argon2.workspace = true
+chrono.workspace = true
+getrandom.workspace = true
+rust_decimal.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+aes-gcm.workspace = true
+argon2.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
