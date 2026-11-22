@@ -38,6 +38,7 @@ secrecy = "0.10.3"
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 zeroize = "1.9.2"
+unicode-normalization = "0.1.26"
 rpassword = "7.5.5"
 tempfile = "3.27.0"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate", "rust_decimal", "chrono", "uuid"] }
