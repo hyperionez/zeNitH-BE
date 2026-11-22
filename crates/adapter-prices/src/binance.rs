@@ -1,0 +1,185 @@
+use std::str::FromStr;
+
+use chrono::{DateTime, Duration, Utc};
+use ledger_app::{
+    clip_untrusted, AppError, HourRange, HourlyClose, PriceSource, SourcedCloses, USD_CASH_ASSET,
+};
+use reqwest::header::HeaderMap;
+use reqwest::StatusCode;
+use rust_decimal::Decimal;
+use serde::Deserialize;
+
+use crate::http::{json_error, validate_asset, HttpLimits, PoliteClient, PriceFetchError};
+
+pub const BINANCE_SOURCE: &str = "binance";
+pub const BINANCE_PUBLIC_URL: &str = "https://api.binance.com";
+pub const KLINES_PAGE_LIMIT: usize = 1000;
+
+const HOUR_MILLISECONDS: i64 = 3_600_000;
+const INVALID_SYMBOL_CODE: i64 = -1121;
+
+type RawKline = (
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    String,
+    u64,
+    String,
+    String,
+    String,
+);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BinanceError {
+    code: i64,
+    #[serde(rename = "msg")]
+    _message: String,
+}
+
+pub fn binance_pair(asset: &str) -> Result<String, PriceFetchError> {
+    validate_asset(asset)?;
+    if asset == USD_CASH_ASSET {
+        return Err(PriceFetchError::InvalidAsset(asset.to_string()));
+    }
+    Ok(format!("{asset}{USD_CASH_ASSET}"))
+}
+
+fn malformed(reason: impl Into<String>) -> PriceFetchError {
+    PriceFetchError::Malformed(reason.into())
+}
+
+fn positive_price(text: &str) -> Result<Decimal, PriceFetchError> {
+    let shown = clip_untrusted(text);
+    let price =
+        Decimal::from_str(text).map_err(|_| malformed(format!("harga {shown:?} bukan desimal")))?;
+    if price <= Decimal::ZERO {
+        return Err(malformed(format!("harga {shown:?} tidak positif")));
+    }
+    Ok(price)
+}
+
+pub fn parse_klines(body: &[u8]) -> Result<Vec<HourlyClose>, PriceFetchError> {
+    let rows: Vec<RawKline> =
+        serde_json::from_slice(body).map_err(|error| malformed(json_error(&error)))?;
+    let mut previous: Option<i64> = None;
+    rows.into_iter()
+        .map(|(open_time, _, _, _, close, _, close_time, ..)| {
+            if open_time % HOUR_MILLISECONDS != 0
+                || open_time.checked_add(HOUR_MILLISECONDS - 1) != Some(close_time)
+            {
+                return Err(malformed(format!("kline {open_time} bukan satu jam penuh")));
+            }
+            if previous.is_some_and(|previous| previous >= open_time) {
+                return Err(malformed(format!(
+                    "kline {open_time} duplikat atau tidak berurutan"
+                )));
+            }
+            previous = Some(open_time);
+            let hour_start = DateTime::<Utc>::from_timestamp_millis(open_time)
+                .ok_or_else(|| malformed(format!("waktu {open_time} di luar jangkauan")))?;
+            Ok(HourlyClose {
+                hour_start,
+                close: positive_price(&close)?,
+            })
+        })
+        .collect()
+}
+
+fn is_invalid_symbol(body: &[u8]) -> bool {
+    serde_json::from_slice::<BinanceError>(body)
+        .is_ok_and(|error| error.code == INVALID_SYMBOL_CODE)
+}
+
+#[derive(Debug)]
+pub struct BinanceClient {
+    http: PoliteClient,
+}
+
+impl BinanceClient {
+    pub fn public() -> Result<Self, PriceFetchError> {
+        Self::new(BINANCE_PUBLIC_URL, HttpLimits::binance())
+    }
+
+    pub fn new(base_url: &str, limits: HttpLimits) -> Result<Self, PriceFetchError> {
+        Ok(Self {
+            http: PoliteClient::new(base_url, limits)?,
+        })
+    }
+
+    pub async fn fetch_hourly_closes(
+        &self,
+        asset: &str,
+        range: HourRange,
+    ) -> Result<Option<Vec<HourlyClose>>, PriceFetchError> {
+        let pair = binance_pair(asset)?;
+        let last_open = range.end() - Duration::milliseconds(1);
+        let mut cursor = range.start();
+        let mut closes = Vec::new();
+        while cursor < range.end() {
+            let url = self.http.url(
+                "/api/v3/klines",
+                &[
+                    ("symbol", pair.clone()),
+                    ("interval", "1h".to_string()),
+                    ("startTime", cursor.timestamp_millis().to_string()),
+                    ("endTime", last_open.timestamp_millis().to_string()),
+                    ("limit", KLINES_PAGE_LIMIT.to_string()),
+                ],
+            );
+            let fetched = self.http.get(url, HeaderMap::new()).await?;
+            if fetched.status == StatusCode::BAD_REQUEST && is_invalid_symbol(&fetched.body) {
+                return Ok(None);
+            }
+            if !fetched.status.is_success() {
+                return Err(PriceFetchError::Status {
+                    status: fetched.status.as_u16(),
+                });
+            }
+            let page = parse_klines(&fetched.body)?;
+            if page.len() > KLINES_PAGE_LIMIT {
+                return Err(malformed("halaman kline melebihi batas"));
+            }
+            if let Some(outside) = page
+                .iter()
+                .find(|close| close.hour_start < cursor || !range.contains(close.hour_start))
+            {
+                return Err(malformed(format!(
+                    "kline {} di luar rentang yang diminta",
+                    outside.hour_start
+                )));
+            }
+            let full_page = page.len() == KLINES_PAGE_LIMIT;
+            if let Some(last) = page.last() {
+                cursor = last.hour_start + Duration::hours(1);
+            }
+            closes.extend(page);
+            if !full_page {
+                break;
+            }
+        }
+        Ok(Some(closes))
+    }
+}
+
+impl PriceSource for BinanceClient {
+    async fn hourly_closes(
+        &self,
+        asset: &str,
+        range: HourRange,
+    ) -> Result<Option<SourcedCloses>, AppError> {
+        self.fetch_hourly_closes(asset, range)
+            .await
+            .map(|closes| {
+                closes.map(|closes| SourcedCloses {
+                    source: BINANCE_SOURCE.to_string(),
+                    closes,
+                })
+            })
+            .map_err(|error| AppError::PriceSource(format!("{BINANCE_SOURCE}: {error}")))
+    }
+}
