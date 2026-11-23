@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use ledger_app::{AppError, PriceFailureKind};
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{redirect, Client, StatusCode, Url};
 use thiserror::Error;
@@ -13,6 +14,9 @@ pub enum PriceFetchError {
 
     #[error("simbol aset tidak sah: {0:?}")]
     InvalidAsset(String),
+
+    #[error("id koin tidak sah: {0:?}")]
+    InvalidCoinId(String),
 
     #[error("klien HTTP gagal dibuat: {0}")]
     Client(String),
@@ -208,5 +212,30 @@ pub(crate) fn json_error(error: &serde_json::Error) -> String {
 
 pub(crate) fn validate_asset(asset: &str) -> Result<(), PriceFetchError> {
     ledger_app::validate_asset_symbol(asset)
-        .map_err(|_| PriceFetchError::InvalidAsset(asset.to_string()))
+        .map_err(|_| PriceFetchError::InvalidAsset(ledger_app::clip_untrusted(asset).to_string()))
+}
+
+pub(crate) fn validate_coin_id(coin_id: &str) -> Result<(), PriceFetchError> {
+    ledger_app::validate_coin_id(coin_id).map_err(|_| {
+        PriceFetchError::InvalidCoinId(ledger_app::clip_untrusted(coin_id).to_string())
+    })
+}
+
+pub(crate) fn price_source_error(source: &str, error: &PriceFetchError) -> AppError {
+    let kind = match error {
+        PriceFetchError::RateLimited { .. } => PriceFailureKind::RateLimited,
+        PriceFetchError::Transport(_) | PriceFetchError::Timeout => PriceFailureKind::Network,
+        PriceFetchError::Status { status } => PriceFailureKind::Status(*status),
+        PriceFetchError::TooLarge { .. } | PriceFetchError::Malformed(_) => {
+            PriceFailureKind::Malformed
+        }
+        PriceFetchError::InsecureBaseUrl(_)
+        | PriceFetchError::InvalidAsset(_)
+        | PriceFetchError::InvalidCoinId(_)
+        | PriceFetchError::Client(_) => PriceFailureKind::Other,
+    };
+    AppError::PriceSource {
+        kind,
+        detail: format!("{source}: {error}"),
+    }
 }
