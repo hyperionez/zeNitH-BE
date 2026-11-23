@@ -7,8 +7,9 @@ use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use ledger_app::{
     hour_floor, record_event, refresh_prices, risk_report, update_settings, valuation, AppError,
     Clock, EventDraft, HourRange, HourlyClose, InMemoryLedgerStore, InMemoryPriceStore,
-    InMemorySettingsStore, LedgerStore, PriceInterval, PriceRefreshReport, PriceSource, PriceStore,
-    RefreshOutcome, RiskWindow, SaltSource, Settings, SettingsStore, SourcedCloses, BACKFILL_DAYS,
+    InMemorySettingsStore, LedgerStore, PriceInterval, PriceLookup, PriceRefreshReport,
+    PriceSource, PriceStore, RefreshOutcome, RiskWindow, SaltSource, Settings, SettingsStore,
+    SourcedCloses, BACKFILL_DAYS, MAX_COIN_ID_BYTES, MAX_COIN_ID_ENTRIES,
     MAX_TARGET_ALLOCATION_ENTRIES,
 };
 use ledger_core::EventType;
@@ -45,14 +46,15 @@ impl PriceSource for WaveSource {
     async fn hourly_closes(
         &self,
         asset: &str,
+        _coin_id: Option<&str>,
         range: HourRange,
-    ) -> Result<Option<SourcedCloses>, AppError> {
+    ) -> Result<PriceLookup, AppError> {
         let base = match asset {
             "BTC" => 50_000,
             "AAA" => 100,
-            _ => return Ok(None),
+            _ => return Ok(PriceLookup::NotListed),
         };
-        Ok(Some(SourcedCloses {
+        Ok(PriceLookup::Found(SourcedCloses {
             source: "binance".to_string(),
             closes: (0..range.hour_count())
                 .map(|offset| HourlyClose {
@@ -71,22 +73,25 @@ impl PriceSource for ShiftedWaveSource {
     async fn hourly_closes(
         &self,
         asset: &str,
+        coin_id: Option<&str>,
         range: HourRange,
-    ) -> Result<Option<SourcedCloses>, AppError> {
-        Ok(WaveSource
-            .hourly_closes(asset, range)
-            .await?
-            .map(|sourced| SourcedCloses {
-                source: "coingecko".to_string(),
-                closes: sourced
-                    .closes
-                    .into_iter()
-                    .map(|close| HourlyClose {
-                        close: close.close + Decimal::ONE,
-                        ..close
-                    })
-                    .collect(),
-            }))
+    ) -> Result<PriceLookup, AppError> {
+        Ok(
+            match WaveSource.hourly_closes(asset, coin_id, range).await? {
+                PriceLookup::Found(sourced) => PriceLookup::Found(SourcedCloses {
+                    source: "coingecko".to_string(),
+                    closes: sourced
+                        .closes
+                        .into_iter()
+                        .map(|close| HourlyClose {
+                            close: close.close + Decimal::ONE,
+                            ..close
+                        })
+                        .collect(),
+                }),
+                other => other,
+            },
+        )
     }
 }
 
@@ -98,6 +103,21 @@ fn hour(day: u32, hour: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 6, day, hour, 0, 0)
         .single()
         .unwrap_or_else(|| panic!("nilai kosong"))
+}
+
+fn noisy_coin_id(seed: usize) -> String {
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut state = u64::try_from(seed).unwrap_or_else(|error| panic!("{error:?}"));
+    (0..MAX_COIN_ID_BYTES)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let index = usize::try_from(state >> 33).unwrap_or_else(|error| panic!("{error:?}"))
+                % ALPHABET.len();
+            char::from(ALPHABET[index])
+        })
+        .collect()
 }
 
 fn sample_closes() -> Vec<HourlyClose> {
@@ -266,6 +286,12 @@ async fn price_table_constraints_reject_bad_rows() {
         "UPDATE settings SET backup_target = '   '",
         "UPDATE settings SET target_allocation = (SELECT jsonb_object_agg(md5(i::text), \
          md5((i * 7)::text)) FROM generate_series(1, 1000) AS i)",
+        "UPDATE settings SET coin_ids = '[]'::jsonb",
+        "UPDATE settings SET coin_ids = '\"bitcoin\"'::jsonb",
+        "UPDATE settings SET coin_ids = 'null'::jsonb",
+        "UPDATE settings SET coin_ids = NULL",
+        "UPDATE settings SET coin_ids = (SELECT jsonb_object_agg(md5(i::text), \
+         md5((i * 7)::text)) FROM generate_series(1, 1000) AS i)",
     ];
     for statement in statements {
         assert!(
@@ -306,6 +332,12 @@ async fn settings_default_row_round_trips_like_in_memory() {
         .collect(),
         backup_target: Some("D:/cadangan".to_string()),
         backup_interval_hours: Some(24),
+        coin_ids: [
+            ("AAA".to_string(), "alpha-token".to_string()),
+            ("ETH".to_string(), "ethereum".to_string()),
+        ]
+        .into_iter()
+        .collect(),
     };
     for _ in 0..2 {
         update_settings(&database.store, &edited).await.unwrap();
@@ -376,10 +408,76 @@ async fn postgres_settings_store_validates_before_writing_and_after_reading() {
             })
             .collect(),
         backup_target: Some("x".repeat(1024)),
+        coin_ids: (0..MAX_COIN_ID_ENTRIES)
+            .map(|index| (format!("{index:0>20}"), noisy_coin_id(index)))
+            .collect(),
         ..Settings::default()
     };
     store.save_settings(&largest).await.unwrap();
     assert_eq!(store.load_settings().await.unwrap(), largest);
+    let coin_id_rejects = [
+        Settings {
+            coin_ids: [("USDT".to_string(), "tether".to_string())]
+                .into_iter()
+                .collect(),
+            ..Settings::default()
+        },
+        Settings {
+            coin_ids: [("AAA".to_string(), "../coins/list".to_string())]
+                .into_iter()
+                .collect(),
+            ..Settings::default()
+        },
+        Settings {
+            coin_ids: (0..=MAX_COIN_ID_ENTRIES)
+                .map(|index| (format!("A{index}"), format!("token-{index}")))
+                .collect(),
+            ..Settings::default()
+        },
+    ];
+    for settings in &coin_id_rejects {
+        assert!(matches!(
+            store.save_settings(settings).await,
+            Err(AppError::InvalidSettings(_))
+        ));
+    }
+    assert_eq!(store.load_settings().await.unwrap(), largest);
+    sqlx::query("UPDATE settings SET coin_ids = '{}'::jsonb")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+
+    let malformed_coin_ids = [
+        (r#"{"AAA": 7}"#, "store"),
+        (r#"{"AAA": null}"#, "store"),
+        (r#"{"AAA": ["alpha"]}"#, "store"),
+        (r#"{"AAA": "Alpha"}"#, "settings"),
+        (r#"{"AAA": "../coins/list"}"#, "settings"),
+        (r#"{"aaa": "alpha-token"}"#, "settings"),
+        (r#"{"USDT": "tether"}"#, "settings"),
+    ];
+    for (coin_ids, expected) in malformed_coin_ids {
+        sqlx::query("UPDATE settings SET coin_ids = $1::jsonb")
+            .bind(coin_ids)
+            .execute(&database.pool)
+            .await
+            .unwrap_or_else(|error| panic!("{coin_ids}: {error}"));
+        let loaded = store.load_settings().await;
+        match expected {
+            "store" => assert!(
+                matches!(loaded, Err(AppError::Store(_))),
+                "{coin_ids}: {loaded:?}"
+            ),
+            _ => assert!(
+                matches!(loaded, Err(AppError::InvalidSettings(_))),
+                "{coin_ids}: {loaded:?}"
+            ),
+        }
+    }
+    sqlx::query("UPDATE settings SET coin_ids = '{}'::jsonb")
+        .execute(&database.pool)
+        .await
+        .unwrap();
 
     let malformed = [
         (r#"{"BTC": "abc"}"#, "store"),
@@ -434,10 +532,11 @@ async fn concurrent_refreshes_store_exactly_one_row_per_asset_hour() {
     };
     let clock = FixedClock(hour(10, 7) + Duration::minutes(30));
     let names = vec!["AAA".to_string()];
+    let no_coin_ids: BTreeMap<String, String> = BTreeMap::new();
 
     let (first, second) = tokio::join!(
-        refresh_prices(&database.store, &WaveSource, &clock, &names),
-        refresh_prices(&database.store, &WaveSource, &clock, &names),
+        refresh_prices(&database.store, &WaveSource, &clock, &names, &no_coin_ids),
+        refresh_prices(&database.store, &WaveSource, &clock, &names, &no_coin_ids),
     );
 
     let reports = [first.unwrap(), second.unwrap()];
@@ -465,25 +564,32 @@ async fn racing_sources_keep_the_first_stored_close_for_each_hour() {
     };
     let clock = FixedClock(hour(10, 7) + Duration::minutes(30));
     let names = vec!["AAA".to_string()];
+    let no_coin_ids: BTreeMap<String, String> = BTreeMap::new();
     let complete_through = hour_floor(clock.now());
     let range = HourRange::new(
         complete_through - Duration::days(BACKFILL_DAYS),
         complete_through,
     )
     .unwrap();
-    let wave: BTreeMap<DateTime<Utc>, Decimal> = WaveSource
-        .hourly_closes("AAA", range)
-        .await
-        .unwrap()
-        .unwrap()
+    let PriceLookup::Found(sourced) = WaveSource.hourly_closes("AAA", None, range).await.unwrap()
+    else {
+        panic!("AAA seharusnya ada");
+    };
+    let wave: BTreeMap<DateTime<Utc>, Decimal> = sourced
         .closes
         .into_iter()
         .map(|close| (close.hour_start, close.close))
         .collect();
 
     let (binance, coingecko) = tokio::join!(
-        refresh_prices(&database.store, &WaveSource, &clock, &names),
-        refresh_prices(&database.store, &ShiftedWaveSource, &clock, &names),
+        refresh_prices(&database.store, &WaveSource, &clock, &names, &no_coin_ids),
+        refresh_prices(
+            &database.store,
+            &ShiftedWaveSource,
+            &clock,
+            &names,
+            &no_coin_ids
+        ),
     );
     let reports = [binance.unwrap(), coingecko.unwrap()];
     assert_eq!(
@@ -527,9 +633,15 @@ async fn racing_sources_keep_the_first_stored_close_for_each_hour() {
             0
         );
     }
-    let again = refresh_prices(&database.store, &ShiftedWaveSource, &clock, &names)
-        .await
-        .unwrap();
+    let again = refresh_prices(
+        &database.store,
+        &ShiftedWaveSource,
+        &clock,
+        &names,
+        &no_coin_ids,
+    )
+    .await
+    .unwrap();
     assert_eq!(inserted_for(&[again], "AAA"), 0);
     assert_eq!(stored_rows().await, first_stored);
 
@@ -576,26 +688,32 @@ async fn refresh_valuation_and_risk_report_match_in_memory() {
     seeded_ledger(&memory_ledger).await;
     let clock = FixedClock(hour(10, 7) + Duration::minutes(30));
     let names = vec!["AAA".to_string(), "ZZZ".to_string()];
+    let no_coin_ids: BTreeMap<String, String> = BTreeMap::new();
 
-    let postgres_report = refresh_prices(&database.store, &WaveSource, &clock, &names)
-        .await
-        .unwrap();
-    let memory_report = refresh_prices(&memory_prices, &WaveSource, &clock, &names)
+    let postgres_report =
+        refresh_prices(&database.store, &WaveSource, &clock, &names, &no_coin_ids)
+            .await
+            .unwrap();
+    let memory_report = refresh_prices(&memory_prices, &WaveSource, &clock, &names, &no_coin_ids)
         .await
         .unwrap();
     assert_eq!(postgres_report, memory_report);
-    let again = refresh_prices(&database.store, &WaveSource, &clock, &names)
+    let again = refresh_prices(&database.store, &WaveSource, &clock, &names, &no_coin_ids)
         .await
         .unwrap();
     assert!(again.assets.iter().all(|refresh| matches!(
         refresh.outcome,
-        RefreshOutcome::UpToDate | RefreshOutcome::Unavailable
+        RefreshOutcome::UpToDate | RefreshOutcome::NotListed
     )));
 
     assert_price_parity(&database.store, &memory_prices).await;
     assert_eq!(
-        valuation(&database.store, &database.store).await.unwrap(),
-        valuation(&memory_ledger, &memory_prices).await.unwrap()
+        valuation(&database.store, &database.store, &clock)
+            .await
+            .unwrap(),
+        valuation(&memory_ledger, &memory_prices, &clock)
+            .await
+            .unwrap()
     );
     for window in [RiskWindow::ThirtyDays, RiskWindow::SinceInception] {
         let postgres_risk = risk_report(
@@ -619,6 +737,83 @@ async fn refresh_valuation_and_risk_report_match_in_memory() {
         assert_eq!(postgres_risk, memory_risk);
         assert!(postgres_risk.historical.metrics.is_ok());
     }
+
+    database.drop_database().await;
+}
+
+#[tokio::test]
+async fn interior_gaps_are_backfilled_the_same_as_in_memory() {
+    let Some(database) = TestDatabase::create().await else {
+        return;
+    };
+    let memory_prices = InMemoryPriceStore::default();
+    let seeded_range = HourRange::new(hour(1, 0), hour(10, 0)).unwrap();
+    let PriceLookup::Found(sourced) = WaveSource
+        .hourly_closes("BTC", None, seeded_range)
+        .await
+        .unwrap()
+    else {
+        panic!("BTC seharusnya ada");
+    };
+    let with_holes: Vec<HourlyClose> = sourced
+        .closes
+        .into_iter()
+        .filter(|close| !(hour(4, 0)..hour(6, 0)).contains(&close.hour_start))
+        .collect();
+    database
+        .store
+        .insert_closes("BTC", "binance", &with_holes)
+        .await
+        .unwrap();
+    memory_prices
+        .insert_closes("BTC", "binance", &with_holes)
+        .await
+        .unwrap();
+    let clock = FixedClock(hour(10, 7) + Duration::minutes(30));
+    let no_coin_ids: BTreeMap<String, String> = BTreeMap::new();
+
+    let postgres_report = refresh_prices(&database.store, &WaveSource, &clock, &[], &no_coin_ids)
+        .await
+        .unwrap();
+    let memory_report = refresh_prices(&memory_prices, &WaveSource, &clock, &[], &no_coin_ids)
+        .await
+        .unwrap();
+
+    assert_eq!(postgres_report, memory_report);
+    let btc = &postgres_report.assets[0];
+    assert_eq!(btc.asset, "BTC");
+    assert_eq!(
+        (btc.gap_days_filled, btc.gap_days_remaining),
+        (Some(2), Some(0))
+    );
+    let first = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+    let last = NaiveDate::from_ymd_opt(2026, 6, 9).unwrap();
+    let postgres_days = database
+        .store
+        .daily_closes("BTC", first, last)
+        .await
+        .unwrap();
+    assert_eq!(postgres_days.len(), 9);
+    assert_eq!(
+        postgres_days,
+        memory_prices
+            .daily_closes("BTC", first, last)
+            .await
+            .unwrap()
+    );
+    assert_price_parity(&database.store, &memory_prices).await;
+
+    let again = refresh_prices(&database.store, &WaveSource, &clock, &[], &no_coin_ids)
+        .await
+        .unwrap();
+    assert_eq!(again.assets[0].outcome, RefreshOutcome::UpToDate);
+    assert_eq!(
+        (
+            again.assets[0].gap_days_filled,
+            again.assets[0].gap_days_remaining
+        ),
+        (Some(0), Some(0))
+    );
 
     database.drop_database().await;
 }
@@ -696,6 +891,9 @@ async fn exercise_runtime_prices_and_settings(
         .is_some());
     let edited = Settings {
         risk_free_rate: decimal("0.01"),
+        coin_ids: [("AAA".to_string(), "alpha-token".to_string())]
+            .into_iter()
+            .collect(),
         ..Settings::default()
     };
     store
