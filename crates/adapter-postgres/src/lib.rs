@@ -76,9 +76,9 @@ const SELECT_DAILY_CLOSES: &str = "SELECT (hour_start AT TIME ZONE 'UTC')::date 
 
 const SELECT_PRICE_SERIES: &str = "SELECT date_bin($2::text::interval, hour_start, $5) AS bucket_start,      (array_agg(close ORDER BY hour_start DESC))[1] AS close      FROM prices_1h WHERE asset = $1 AND hour_start >= $3 AND hour_start < $4      GROUP BY bucket_start ORDER BY bucket_start";
 
-const SELECT_SETTINGS: &str = "SELECT risk_free_rate, benchmark_asset, target_allocation::text,      backup_target, backup_interval_hours FROM settings WHERE singleton";
+const SELECT_SETTINGS: &str = "SELECT risk_free_rate, benchmark_asset, target_allocation::text,      backup_target, backup_interval_hours, coin_ids::text FROM settings WHERE singleton";
 
-const UPSERT_SETTINGS: &str = "INSERT INTO settings (singleton, risk_free_rate, benchmark_asset,      target_allocation, backup_target, backup_interval_hours)      VALUES (TRUE, $1, $2, $3::jsonb, $4, $5)      ON CONFLICT (singleton) DO UPDATE SET risk_free_rate = EXCLUDED.risk_free_rate,      benchmark_asset = EXCLUDED.benchmark_asset, target_allocation = EXCLUDED.target_allocation,      backup_target = EXCLUDED.backup_target,      backup_interval_hours = EXCLUDED.backup_interval_hours, updated_at = now()";
+const UPSERT_SETTINGS: &str = "INSERT INTO settings (singleton, risk_free_rate, benchmark_asset,      target_allocation, backup_target, backup_interval_hours, coin_ids)      VALUES (TRUE, $1, $2, $3::jsonb, $4, $5, $6::jsonb)      ON CONFLICT (singleton) DO UPDATE SET risk_free_rate = EXCLUDED.risk_free_rate,      benchmark_asset = EXCLUDED.benchmark_asset, target_allocation = EXCLUDED.target_allocation,      backup_target = EXCLUDED.backup_target,      backup_interval_hours = EXCLUDED.backup_interval_hours,      coin_ids = EXCLUDED.coin_ids, updated_at = now()";
 
 #[derive(Debug, Clone)]
 pub struct PostgresLedgerStore {
@@ -366,7 +366,7 @@ impl PriceStore for PostgresLedgerStore {
     }
 }
 
-type SettingsRow = (Decimal, String, String, Option<String>, Option<i32>);
+type SettingsRow = (Decimal, String, String, Option<String>, Option<i32>, String);
 
 impl SettingsStore for PostgresLedgerStore {
     async fn load_settings(&self) -> Result<Settings, AppError> {
@@ -374,7 +374,9 @@ impl SettingsStore for PostgresLedgerStore {
             .fetch_optional(&self.pool)
             .await
             .map_err(store_error)?;
-        let Some((risk_free_rate, benchmark_asset, targets, backup_target, interval)) = row else {
+        let Some((risk_free_rate, benchmark_asset, targets, backup_target, interval, coin_ids)) =
+            row
+        else {
             return Ok(Settings::default());
         };
         let settings = Settings {
@@ -386,6 +388,7 @@ impl SettingsStore for PostgresLedgerStore {
                 .map(u32::try_from)
                 .transpose()
                 .map_err(store_error)?,
+            coin_ids: serde_json::from_str(&coin_ids).map_err(store_error)?,
         };
         settings.validate()?;
         Ok(settings)
@@ -403,6 +406,7 @@ async fn upsert_settings(
     settings: &Settings,
 ) -> Result<(), AppError> {
     let targets = serde_json::to_string(&settings.target_allocation).map_err(store_error)?;
+    let coin_ids = serde_json::to_string(&settings.coin_ids).map_err(store_error)?;
     let interval = settings
         .backup_interval_hours
         .map(i32::try_from)
@@ -414,6 +418,7 @@ async fn upsert_settings(
         .bind(targets)
         .bind(settings.backup_target.as_deref())
         .bind(interval)
+        .bind(coin_ids)
         .execute(&mut *connection)
         .await
         .map_err(database_error)?;
