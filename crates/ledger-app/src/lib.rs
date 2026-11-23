@@ -17,12 +17,14 @@ mod valuation;
 pub use in_memory::{InMemoryLedgerStore, InMemoryPriceStore, InMemorySettingsStore};
 pub use market::{
     clip_untrusted, daily_close_hour, day_start, hour_floor, is_hour_aligned,
-    validate_asset_symbol, validate_source_name, FallbackPriceSource, HourRange, HourlyClose,
-    PriceInterval, PricePoint, PriceSource, PriceStore, Settings, SettingsStore, SourcedCloses,
-    BACKFILL_DAYS, DAILY_CLOSE_HOUR, DEFAULT_BENCHMARK_ASSET, MAX_ASSET_SYMBOL_BYTES,
-    MAX_BACKUP_INTERVAL_HOURS, MAX_BACKUP_TARGET_BYTES, MAX_CONCURRENT_PRICE_FETCHES,
-    MAX_SOURCE_NAME_BYTES, MAX_TARGET_ALLOCATION_ENTRIES, MAX_UNTRUSTED_TEXT_CHARS, PRICE_CEILING,
-    PRICE_DECIMAL_PLACES, SETTINGS_RATE_DECIMAL_PLACES, USD_CASH_ASSET,
+    validate_asset_symbol, validate_coin_id, validate_source_name, CoinCandidate, CoinDirectory,
+    FallbackPriceSource, HourRange, HourlyClose, PriceFailureKind, PriceInterval, PriceLookup,
+    PricePoint, PriceSource, PriceStore, Settings, SettingsStore, SourcedCloses, BACKFILL_DAYS,
+    DAILY_CLOSE_HOUR, DEFAULT_BENCHMARK_ASSET, MAX_ASSET_SYMBOL_BYTES, MAX_BACKUP_INTERVAL_HOURS,
+    MAX_BACKUP_TARGET_BYTES, MAX_COIN_CANDIDATES, MAX_COIN_ID_BYTES, MAX_COIN_ID_ENTRIES,
+    MAX_CONCURRENT_PRICE_FETCHES, MAX_GAP_RANGES_PER_REFRESH, MAX_SOURCE_NAME_BYTES,
+    MAX_TARGET_ALLOCATION_ENTRIES, MAX_UNTRUSTED_TEXT_CHARS, PRICE_CEILING, PRICE_DECIMAL_PLACES,
+    SETTINGS_RATE_DECIMAL_PLACES, STALE_AFTER_HOURS, USD_CASH_ASSET,
 };
 pub use query::{
     EventFilter, EventPage, EventPreview, EventView, LedgerSummary, PageRequest, PageSize,
@@ -39,8 +41,9 @@ pub use use_cases::{
     preview_reversal, record_event, reverse_event, verify_history, verify_stored_events,
 };
 pub use valuation::{
-    allocation_drift, load_settings, price_series, refresh_prices, update_settings, valuation,
-    AllocationDrift, AssetRefresh, HoldingValuation, PriceRefreshReport, RefreshOutcome, Valuation,
+    allocation_drift, coin_id_candidates, load_settings, price_series, refresh_prices,
+    update_settings, valuation, AllocationDrift, AssetRefresh, HoldingValuation,
+    PriceRefreshReport, RefreshOutcome, Valuation,
 };
 
 pub const MANUAL_SOURCE: &str = "manual";
@@ -108,8 +111,11 @@ pub enum AppError {
     #[error("event #{seq} tidak ditemukan")]
     NotFound { seq: u64 },
 
-    #[error("sumber harga gagal: {0}")]
-    PriceSource(String),
+    #[error("sumber harga gagal: {detail}")]
+    PriceSource {
+        kind: PriceFailureKind,
+        detail: String,
+    },
 
     #[error("pengaturan tidak sah: {0}")]
     InvalidSettings(String),
