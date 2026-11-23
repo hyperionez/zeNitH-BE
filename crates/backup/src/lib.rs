@@ -159,6 +159,8 @@ pub struct BackupSettings {
     pub target_allocation: BTreeMap<String, Decimal>,
     pub backup_target: Option<String>,
     pub backup_interval_hours: Option<u32>,
+    #[serde(default)]
+    pub coin_ids: BTreeMap<String, String>,
 }
 
 impl fmt::Debug for BackupSettings {
@@ -166,6 +168,7 @@ impl fmt::Debug for BackupSettings {
         formatter
             .debug_struct("BackupSettings")
             .field("target_count", &self.target_allocation.len())
+            .field("coin_id_count", &self.coin_ids.len())
             .finish_non_exhaustive()
     }
 }
@@ -178,6 +181,7 @@ impl From<&Settings> for BackupSettings {
             target_allocation: settings.target_allocation.clone(),
             backup_target: settings.backup_target.clone(),
             backup_interval_hours: settings.backup_interval_hours,
+            coin_ids: settings.coin_ids.clone(),
         }
     }
 }
@@ -190,6 +194,7 @@ impl From<&BackupSettings> for Settings {
             target_allocation: backup_settings.target_allocation.clone(),
             backup_target: backup_settings.backup_target.clone(),
             backup_interval_hours: backup_settings.backup_interval_hours,
+            coin_ids: backup_settings.coin_ids.clone(),
         }
     }
 }
