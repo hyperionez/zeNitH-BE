@@ -1,12 +1,14 @@
 use std::str::FromStr;
 
 use adapter_prices::{
-    hourly_closes_from_points, parse_coins_list, parse_market_chart, reviewed_coin_id,
-    unique_coin_id, CoinGeckoClient, PriceFetchError, COINGECKO_SOURCE, DEMO_API_KEY_HEADER,
-    MAX_CHUNK_DAYS,
+    hourly_closes_from_points, matching_candidates, parse_coins_list, parse_market_chart,
+    CoinGeckoClient, PriceFetchError, COINGECKO_SOURCE, DEMO_API_KEY_HEADER, MAX_CHUNK_DAYS,
 };
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use ledger_app::{HourRange, HourlyClose, PriceSource};
+use ledger_app::{
+    coin_id_candidates, AppError, CoinCandidate, HourRange, HourlyClose, PriceFailureKind,
+    PriceLookup, PriceSource, MAX_COIN_CANDIDATES, MAX_UNTRUSTED_TEXT_CHARS,
+};
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 
@@ -37,25 +39,34 @@ fn chart_body(points: &str) -> String {
     format!("{{\"prices\":[{points}],\"market_caps\":[],\"total_volumes\":[]}}")
 }
 
-#[test]
-fn reviewed_ids_cover_the_common_assets() {
-    assert_eq!(reviewed_coin_id("BTC"), Some("bitcoin"));
-    assert_eq!(reviewed_coin_id("ETH"), Some("ethereum"));
-    assert_eq!(reviewed_coin_id("HYPE"), Some("hyperliquid"));
-    assert_eq!(reviewed_coin_id("btc"), None);
-    assert_eq!(reviewed_coin_id("AAA"), None);
+fn candidate_ids(candidates: &[CoinCandidate]) -> Vec<&str> {
+    candidates
+        .iter()
+        .map(|candidate| candidate.id.as_str())
+        .collect()
+}
+
+fn listing(id: &str, symbol: &str, name: &str) -> serde_json::Value {
+    serde_json::json!({ "id": id, "symbol": symbol, "name": name })
 }
 
 #[test]
-fn symbol_lookup_accepts_only_a_single_safe_match() {
+fn symbol_lookup_lists_every_safe_match_as_a_candidate() {
     let listings = parse_coins_list(&fixture("coingecko_coins_list.json")).unwrap();
     assert_eq!(
-        unique_coin_id(&listings, "AAA").as_deref(),
-        Some("alpha-token")
+        matching_candidates(&listings, "AAA"),
+        vec![CoinCandidate {
+            id: "alpha-token".to_string(),
+            symbol: "aaa".to_string(),
+            name: "Alpha Token".to_string(),
+        }]
     );
-    assert_eq!(unique_coin_id(&listings, "BBB"), None);
-    assert_eq!(unique_coin_id(&listings, "CCC"), None);
-    assert_eq!(unique_coin_id(&listings, "DDD"), None);
+    assert_eq!(
+        candidate_ids(&matching_candidates(&listings, "BBB")),
+        vec!["beta-one", "beta-two"]
+    );
+    assert!(matching_candidates(&listings, "CCC").is_empty());
+    assert!(matching_candidates(&listings, "DDD").is_empty());
     for body in [
         b"{}".as_slice(),
         b"[{\"id\":\"x\",\"symbol\":\"x\"}]",
@@ -161,7 +172,88 @@ fn hostile_chart_values_are_rejected() {
 }
 
 #[tokio::test]
-async fn reviewed_assets_skip_the_coin_list_and_send_the_key_header() {
+async fn candidates_are_safe_sorted_clipped_and_capped() {
+    let long_name = "N".repeat(10_000);
+    let mut rows: Vec<serde_json::Value> = (0..15)
+        .rev()
+        .map(|index| listing(&format!("token-{index:02}"), "aaa", &long_name))
+        .collect();
+    rows.extend([
+        listing("UPPER-CASE", "AAA", "Upper"),
+        listing("../coins/list", "aaa", "Traversal"),
+        listing("with space", "aaa", "Space"),
+        listing("", "aaa", "Empty"),
+        listing("a-slash/x", "aaa", "Slash"),
+        listing(&"a".repeat(129), "aaa", "Too long"),
+        listing("query?x=1", "aaa", "Query"),
+        listing("other-asset", "zzz", "Other"),
+    ]);
+    let server = MockServer::start(vec![MockResponse::json(
+        200,
+        serde_json::to_vec(&rows).unwrap(),
+    )])
+    .await;
+    let coingecko = client(&server, None);
+
+    let candidates = coingecko.coin_candidates("AAA").await.unwrap();
+
+    let expected: Vec<String> = (0..MAX_COIN_CANDIDATES)
+        .map(|index| format!("token-{index:02}"))
+        .collect();
+    assert_eq!(candidate_ids(&candidates), expected);
+    for candidate in &candidates {
+        assert_eq!(candidate.symbol, "aaa");
+        assert_eq!(candidate.name.chars().count(), MAX_UNTRUSTED_TEXT_CHARS);
+    }
+    let listings: Vec<adapter_prices::CoinListing> =
+        serde_json::from_value(serde_json::Value::Array(rows)).unwrap();
+    let all = matching_candidates(&listings, "AAA");
+    assert!(all.iter().all(|candidate| {
+        ledger_app::validate_coin_id(&candidate.id).is_ok()
+            && candidate.symbol.chars().count() <= MAX_UNTRUSTED_TEXT_CHARS
+    }));
+    assert_eq!(
+        candidate_ids(&matching_candidates(&listings, "ZZZ")),
+        vec!["other-asset"]
+    );
+    assert_eq!(
+        coin_id_candidates(&coingecko, "AAA").await.unwrap(),
+        candidates
+    );
+    assert_eq!(server.requests().len(), 1);
+    assert!(matches!(
+        coin_id_candidates(&coingecko, "aaa").await,
+        Err(AppError::InvalidQuery(_))
+    ));
+    assert!(matches!(
+        coingecko.coin_candidates("AAA/../X").await,
+        Err(PriceFetchError::InvalidAsset(_))
+    ));
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn huge_asset_symbols_give_bounded_errors_without_a_request() {
+    let server = MockServer::start(Vec::new()).await;
+    let hostile = "A".repeat(1024 * 1024);
+
+    let error = client(&server, None)
+        .coin_candidates(&hostile)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error, PriceFetchError::InvalidAsset(_)),
+        "{error:?}"
+    );
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(text.len() < 300, "{} byte", text.len());
+    }
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn mapped_ids_are_used_in_the_path_and_send_the_key_header() {
     let server = MockServer::start(vec![MockResponse::json(
         200,
         fixture("coingecko_market_chart.json"),
@@ -170,11 +262,13 @@ async fn reviewed_assets_skip_the_coin_list_and_send_the_key_header() {
     let coingecko = client(&server, Some("demo-key-123"));
     let range = HourRange::new(hour(1, 0), hour(1, 5)).unwrap();
 
-    let sourced = coingecko
-        .hourly_closes("BTC", range)
+    let PriceLookup::Found(sourced) = coingecko
+        .hourly_closes("BTC", Some("bitcoin"), range)
         .await
         .unwrap()
-        .unwrap();
+    else {
+        panic!("harga seharusnya ditemukan");
+    };
 
     assert_eq!(sourced.source, COINGECKO_SOURCE);
     assert_eq!(sourced.closes.len(), 3);
@@ -205,7 +299,7 @@ async fn requests_without_a_key_send_no_key_header() {
     let range = HourRange::new(hour(1, 0), hour(1, 5)).unwrap();
 
     let closes = client(&server, None)
-        .fetch_hourly_closes("ETH", range)
+        .fetch_hourly_closes("ethereum", range)
         .await
         .unwrap();
 
@@ -216,7 +310,7 @@ async fn requests_without_a_key_send_no_key_header() {
 }
 
 #[tokio::test]
-async fn symbol_lookup_is_fetched_once_and_ambiguity_means_unavailable() {
+async fn unmapped_assets_need_a_coin_id_and_never_fetch_a_chart() {
     let server = MockServer::start(vec![
         MockResponse::json(200, fixture("coingecko_coins_list.json")),
         MockResponse::json(200, chart_body("[1780275612000,3.5]")),
@@ -225,26 +319,31 @@ async fn symbol_lookup_is_fetched_once_and_ambiguity_means_unavailable() {
     let coingecko = client(&server, None);
     let range = HourRange::new(hour(1, 0), hour(1, 1)).unwrap();
 
+    let lookup = |asset: &'static str| coingecko.hourly_closes(asset, None, range);
+    let PriceLookup::NeedsCoinId(beta) = lookup("BBB").await.unwrap() else {
+        panic!("BBB seharusnya butuh id koin");
+    };
+    assert_eq!(candidate_ids(&beta), vec!["beta-one", "beta-two"]);
+    let PriceLookup::NeedsCoinId(alpha) = lookup("AAA").await.unwrap() else {
+        panic!("AAA seharusnya butuh id koin walau hanya satu kandidat");
+    };
+    assert_eq!(candidate_ids(&alpha), vec!["alpha-token"]);
     assert_eq!(
-        coingecko.fetch_hourly_closes("BBB", range).await.unwrap(),
-        None
+        lookup("CCC").await.unwrap(),
+        PriceLookup::NeedsCoinId(Vec::new())
     );
-    assert_eq!(
-        coingecko.fetch_hourly_closes("CCC", range).await.unwrap(),
-        None
-    );
-    assert_eq!(
-        coingecko.fetch_hourly_closes("DDD", range).await.unwrap(),
-        None
-    );
-    let closes = coingecko
-        .fetch_hourly_closes("AAA", range)
+    assert_eq!(server.requests().len(), 1);
+    assert!(server.requests()[0].starts_with("GET /coins/list "));
+
+    let PriceLookup::Found(sourced) = coingecko
+        .hourly_closes("AAA", Some("alpha-token"), range)
         .await
         .unwrap()
-        .unwrap();
-
+    else {
+        panic!("harga AAA seharusnya ditemukan");
+    };
     assert_eq!(
-        closes,
+        sourced.closes,
         vec![HourlyClose {
             hour_start: hour(1, 0),
             close: decimal("3.5")
@@ -252,8 +351,35 @@ async fn symbol_lookup_is_fetched_once_and_ambiguity_means_unavailable() {
     );
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
-    assert!(requests[0].starts_with("GET /coins/list "));
     assert!(requests[1].starts_with("GET /coins/alpha-token/market_chart/range?"));
+}
+
+#[tokio::test]
+async fn unsafe_mapped_ids_never_reach_the_network() {
+    let server = MockServer::start(Vec::new()).await;
+    let coingecko = client(&server, None);
+    let range = HourRange::new(hour(1, 0), hour(1, 5)).unwrap();
+
+    for id in ["../coins/list", "Bitcoin", "bit coin", "", "a/b", "x?y=1"] {
+        assert!(
+            matches!(
+                coingecko.fetch_hourly_closes(id, range).await,
+                Err(PriceFetchError::InvalidCoinId(_))
+            ),
+            "{id:?}"
+        );
+        assert!(
+            matches!(
+                coingecko.hourly_closes("AAA", Some(id), range).await,
+                Err(AppError::PriceSource {
+                    kind: PriceFailureKind::Other,
+                    ..
+                })
+            ),
+            "{id:?}"
+        );
+    }
+    assert!(server.requests().is_empty());
 }
 
 #[tokio::test]
@@ -264,7 +390,7 @@ async fn a_year_is_split_into_chunks_of_at_most_ninety_days() {
     let range = HourRange::new(end - Duration::days(365), end).unwrap();
 
     client(&server, None)
-        .fetch_hourly_closes("BTC", range)
+        .fetch_hourly_closes("bitcoin", range)
         .await
         .unwrap();
 
@@ -296,26 +422,76 @@ async fn missing_coins_rate_limits_and_server_errors_are_distinguished() {
     let range = HourRange::new(hour(1, 0), hour(1, 5)).unwrap();
 
     assert_eq!(
-        coingecko.fetch_hourly_closes("SOL", range).await.unwrap(),
-        None
+        coingecko
+            .hourly_closes("SOL", Some("solana"), range)
+            .await
+            .unwrap(),
+        PriceLookup::NotListed
     );
     assert!(matches!(
-        coingecko.fetch_hourly_closes("SOL", range).await,
+        coingecko.hourly_closes("SOL", Some("solana"), range).await,
+        Err(AppError::PriceSource {
+            kind: PriceFailureKind::RateLimited,
+            ..
+        })
+    ));
+    assert!(matches!(
+        coingecko.fetch_hourly_closes("alpha-token", range).await,
         Err(PriceFetchError::RateLimited { .. })
     ));
     assert!(matches!(
-        coingecko.fetch_hourly_closes("AAA", range).await,
-        Err(PriceFetchError::RateLimited { .. })
+        coingecko.hourly_closes("AAA", None, range).await,
+        Err(AppError::PriceSource {
+            kind: PriceFailureKind::RateLimited,
+            ..
+        })
     ));
     assert_eq!(server.requests().len(), 2);
 
     let failing = MockServer::start(vec![MockResponse::json(500, "{}")]).await;
     assert_eq!(
         client(&failing, None)
-            .fetch_hourly_closes("AAA", range)
+            .fetch_hourly_closes("alpha-token", range)
             .await,
         Err(PriceFetchError::Status { status: 500 })
     );
+}
+
+#[tokio::test]
+async fn the_api_key_never_appears_in_errors_or_debug_output() {
+    let key = "demo-key-SECRET-987";
+    let range = HourRange::new(hour(1, 0), hour(1, 5)).unwrap();
+    let server = MockServer::start(vec![
+        MockResponse::json(500, key),
+        MockResponse::json(200, format!("{{\"leak\":\"{key}\"}}")),
+        MockResponse::json(403, key),
+        MockResponse::json(429, key),
+    ])
+    .await;
+    let coingecko = client(&server, Some(key));
+
+    let mut rendered = vec![format!("{coingecko:?}")];
+    for _ in 0..4 {
+        let error = coingecko
+            .hourly_closes("AAA", Some("alpha-token"), range)
+            .await
+            .unwrap_err();
+        rendered.push(error.to_string());
+        rendered.push(format!("{error:?}"));
+    }
+    let candidates_error = coingecko.coin_candidates("AAA").await.unwrap_err();
+    rendered.push(candidates_error.to_string());
+    rendered.push(format!("{candidates_error:?}"));
+
+    assert_eq!(server.requests().len(), 4);
+    assert!(server
+        .requests()
+        .iter()
+        .all(|request| request.contains(key)));
+    for text in &rendered {
+        assert!(!text.contains(key), "kunci bocor: {text}");
+        assert!(!text.contains("SECRET"), "kunci bocor: {text}");
+    }
 }
 
 #[tokio::test]
@@ -324,7 +500,7 @@ async fn keys_with_header_breaking_characters_are_refused_locally() {
     let range = HourRange::new(hour(1, 0), hour(1, 5)).unwrap();
 
     let outcome = client(&server, Some("key\r\nX-Injected: 1"))
-        .fetch_hourly_closes("BTC", range)
+        .fetch_hourly_closes("bitcoin", range)
         .await;
 
     assert!(matches!(outcome, Err(PriceFetchError::Client(message)) if !message.contains("key")));
