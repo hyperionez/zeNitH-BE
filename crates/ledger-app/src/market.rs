@@ -25,6 +25,9 @@ pub const MAX_COIN_ID_BYTES: usize = 128;
 pub const MAX_COIN_ID_ENTRIES: usize = 100;
 pub const MAX_COIN_CANDIDATES: usize = 10;
 pub const STALE_AFTER_HOURS: i64 = 24;
+pub const MAX_PRICE_JUMP_RATIO: Decimal = Decimal::TEN;
+pub const PRICE_JUMP_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+pub const MAX_PREVIEW_DAYS: i64 = 30;
 
 pub fn clip_untrusted(text: &str) -> &str {
     text.char_indices()
