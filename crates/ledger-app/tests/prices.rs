@@ -3,13 +3,15 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use ledger_app::{
-    clip_untrusted, load_settings, price_series, refresh_prices, update_settings, AppError,
-    AssetRefresh, Clock, FallbackPriceSource, HourRange, HourlyClose, InMemoryPriceStore,
-    InMemorySettingsStore, PriceInterval, PricePoint, PriceSource, PriceStore, RefreshOutcome,
-    Settings, SettingsStore, SourcedCloses, BACKFILL_DAYS, MAX_CONCURRENT_PRICE_FETCHES,
-    MAX_TARGET_ALLOCATION_ENTRIES, MAX_UNTRUSTED_TEXT_CHARS,
+    clip_untrusted, coin_id_candidates, daily_close_hour, day_start, load_settings, price_series,
+    refresh_prices, update_settings, validate_coin_id, AppError, AssetRefresh, Clock,
+    CoinCandidate, CoinDirectory, FallbackPriceSource, HourRange, HourlyClose, InMemoryPriceStore,
+    InMemorySettingsStore, PriceFailureKind, PriceInterval, PriceLookup, PricePoint, PriceSource,
+    PriceStore, RefreshOutcome, Settings, SettingsStore, SourcedCloses, BACKFILL_DAYS,
+    MAX_COIN_ID_BYTES, MAX_COIN_ID_ENTRIES, MAX_CONCURRENT_PRICE_FETCHES,
+    MAX_GAP_RANGES_PER_REFRESH, MAX_TARGET_ALLOCATION_ENTRIES, MAX_UNTRUSTED_TEXT_CHARS,
 };
 use rust_decimal::Decimal;
 
@@ -24,15 +26,22 @@ impl Clock for FixedClock {
 #[derive(Clone)]
 enum Behavior {
     Hourly(Decimal),
-    Unavailable,
-    Fail(String),
+    NotListed,
+    NeedsCoinId(Vec<CoinCandidate>),
+    Fail(PriceFailureKind),
     Fixed(Vec<HourlyClose>),
+    Split {
+        cutoff: DateTime<Utc>,
+        before: Box<Behavior>,
+        after: Box<Behavior>,
+    },
 }
 
 struct FakeSource {
     name: &'static str,
     behaviors: BTreeMap<String, Behavior>,
     calls: Mutex<Vec<(String, HourRange)>>,
+    coin_ids: Mutex<BTreeMap<String, Option<String>>>,
     in_flight: AtomicUsize,
     max_in_flight: AtomicUsize,
 }
@@ -46,6 +55,7 @@ impl FakeSource {
                 .map(|(asset, behavior)| ((*asset).to_string(), behavior.clone()))
                 .collect(),
             calls: Mutex::new(Vec::new()),
+            coin_ids: Mutex::new(BTreeMap::new()),
             in_flight: AtomicUsize::new(0),
             max_in_flight: AtomicUsize::new(0),
         }
@@ -60,18 +70,30 @@ impl FakeSource {
         calls.sort_by(|left, right| left.0.cmp(&right.0));
         calls
     }
+
+    fn coin_ids(&self) -> BTreeMap<String, Option<String>> {
+        self.coin_ids
+            .lock()
+            .unwrap_or_else(|error| panic!("{error:?}"))
+            .clone()
+    }
 }
 
 impl PriceSource for FakeSource {
     async fn hourly_closes(
         &self,
         asset: &str,
+        coin_id: Option<&str>,
         range: HourRange,
-    ) -> Result<Option<SourcedCloses>, AppError> {
+    ) -> Result<PriceLookup, AppError> {
         self.calls
             .lock()
             .unwrap_or_else(|error| panic!("{error:?}"))
             .push((asset.to_string(), range));
+        self.coin_ids
+            .lock()
+            .unwrap_or_else(|error| panic!("{error:?}"))
+            .insert(asset.to_string(), coin_id.map(str::to_string));
         let now_in_flight = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_in_flight
             .fetch_max(now_in_flight, Ordering::SeqCst);
@@ -80,12 +102,24 @@ impl PriceSource for FakeSource {
         }
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
         let sourced = |closes| {
-            Ok(Some(SourcedCloses {
+            Ok(PriceLookup::Found(SourcedCloses {
                 source: self.name.to_string(),
                 closes,
             }))
         };
-        match self.behaviors.get(asset).cloned() {
+        let behavior = match self.behaviors.get(asset).cloned() {
+            Some(Behavior::Split {
+                cutoff,
+                before,
+                after,
+            }) => Some(if range.start() < cutoff {
+                *before
+            } else {
+                *after
+            }),
+            other => other,
+        };
+        match behavior {
             Some(Behavior::Hourly(close)) => sourced(
                 (0..range.hour_count())
                     .map(|offset| HourlyClose {
@@ -95,8 +129,12 @@ impl PriceSource for FakeSource {
                     .collect(),
             ),
             Some(Behavior::Fixed(closes)) => sourced(closes),
-            Some(Behavior::Fail(reason)) => Err(AppError::PriceSource(reason)),
-            Some(Behavior::Unavailable) | None => Ok(None),
+            Some(Behavior::Fail(kind)) => Err(AppError::PriceSource {
+                kind,
+                detail: format!("{} gagal: {kind:?}", self.name),
+            }),
+            Some(Behavior::NeedsCoinId(candidates)) => Ok(PriceLookup::NeedsCoinId(candidates)),
+            Some(Behavior::NotListed | Behavior::Split { .. }) | None => Ok(PriceLookup::NotListed),
         }
     }
 }
@@ -127,6 +165,25 @@ fn assets(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_string()).collect()
 }
 
+fn no_coin_ids() -> BTreeMap<String, String> {
+    BTreeMap::new()
+}
+
+fn coin_ids(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(asset, id)| ((*asset).to_string(), (*id).to_string()))
+        .collect()
+}
+
+fn candidate(id: &str) -> CoinCandidate {
+    CoinCandidate {
+        id: id.to_string(),
+        symbol: "bbb".to_string(),
+        name: format!("Token {id}"),
+    }
+}
+
 #[tokio::test]
 async fn new_assets_get_a_full_backfill_and_btc_is_always_included() {
     let store = InMemoryPriceStore::default();
@@ -138,9 +195,15 @@ async fn new_assets_get_a_full_backfill_and_btc_is_always_included() {
         ],
     );
 
-    let report = refresh_prices(&store, &source, &clock(), &assets(&["ETH", "USDT", "ETH"]))
-        .await
-        .unwrap();
+    let report = refresh_prices(
+        &store,
+        &source,
+        &clock(),
+        &assets(&["ETH", "USDT", "ETH"]),
+        &no_coin_ids(),
+    )
+    .await
+    .unwrap();
 
     let end = hour(15, 10);
     let backfill = HourRange::new(end - Duration::days(BACKFILL_DAYS), end).unwrap();
@@ -185,7 +248,7 @@ async fn existing_assets_resume_after_the_last_stored_hour() {
         .unwrap();
     let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
 
-    let report = refresh_prices(&store, &source, &clock(), &[])
+    let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
         .await
         .unwrap();
 
@@ -205,13 +268,13 @@ async fn existing_assets_resume_after_the_last_stored_hour() {
 async fn a_second_run_in_the_same_hour_fetches_nothing_and_changes_nothing() {
     let store = InMemoryPriceStore::default();
     let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("5")))]);
-    refresh_prices(&store, &source, &clock(), &[])
+    refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
         .await
         .unwrap();
     let before = store.latest_close("BTC").await.unwrap();
 
     let later_same_hour = FixedClock(hour(15, 10) + Duration::minutes(59));
-    let report = refresh_prices(&store, &source, &later_same_hour, &[])
+    let report = refresh_prices(&store, &source, &later_same_hour, &[], &no_coin_ids())
         .await
         .unwrap();
 
@@ -271,7 +334,7 @@ async fn the_incomplete_current_hour_is_never_requested() {
     let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("5")))]);
     let just_before_the_hour = FixedClock(hour(15, 10) - Duration::nanoseconds(1));
 
-    refresh_prices(&store, &source, &just_before_the_hour, &[])
+    refresh_prices(&store, &source, &just_before_the_hour, &[], &no_coin_ids())
         .await
         .unwrap();
 
@@ -295,7 +358,7 @@ async fn a_long_absent_asset_is_capped_to_the_backfill_window() {
         .unwrap();
     let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
 
-    refresh_prices(&store, &source, &clock(), &[])
+    refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
         .await
         .unwrap();
 
@@ -312,8 +375,9 @@ async fn fallback_is_used_only_when_the_primary_does_not_list_the_asset() {
         "binance",
         &[
             ("BTC", Behavior::Hourly(decimal("1"))),
-            ("AAA", Behavior::Unavailable),
-            ("BBB", Behavior::Fail("HTTP 429".to_string())),
+            ("AAA", Behavior::NotListed),
+            ("BBB", Behavior::Fail(PriceFailureKind::RateLimited)),
+            ("DDD", Behavior::NeedsCoinId(vec![candidate("delta")])),
         ],
     );
     let fallback = FakeSource::new(
@@ -321,13 +385,21 @@ async fn fallback_is_used_only_when_the_primary_does_not_list_the_asset() {
         &[
             ("AAA", Behavior::Hourly(decimal("0.5"))),
             ("BBB", Behavior::Hourly(decimal("0.5"))),
+            ("BTC", Behavior::Hourly(decimal("0.5"))),
+            ("DDD", Behavior::Hourly(decimal("0.5"))),
         ],
     );
     let source = FallbackPriceSource { primary, fallback };
 
-    let report = refresh_prices(&store, &source, &clock(), &assets(&["AAA", "BBB", "CCC"]))
-        .await
-        .unwrap();
+    let report = refresh_prices(
+        &store,
+        &source,
+        &clock(),
+        &assets(&["AAA", "BBB", "CCC", "DDD"]),
+        &coin_ids(&[("AAA", "alpha-token")]),
+    )
+    .await
+    .unwrap();
 
     assert!(matches!(
         outcome_of(&report.assets, "AAA"),
@@ -337,12 +409,27 @@ async fn fallback_is_used_only_when_the_primary_does_not_list_the_asset() {
         outcome_of(&report.assets, "BTC"),
         RefreshOutcome::Stored { source, .. } if source == "binance"
     ));
-    assert!(
-        matches!(outcome_of(&report.assets, "BBB"), RefreshOutcome::Failed(reason) if reason.contains("429"))
-    );
+    assert!(matches!(
+        outcome_of(&report.assets, "BBB"),
+        RefreshOutcome::Failed {
+            kind: PriceFailureKind::RateLimited,
+            retryable: true,
+            ..
+        }
+    ));
     assert_eq!(
         outcome_of(&report.assets, "CCC"),
-        &RefreshOutcome::Unavailable
+        &RefreshOutcome::NotListed
+    );
+    assert_eq!(
+        outcome_of(&report.assets, "DDD"),
+        &RefreshOutcome::NeedsCoinId {
+            candidates: vec![candidate("delta")]
+        }
+    );
+    assert_eq!(
+        source.fallback.coin_ids().get("AAA"),
+        Some(&Some("alpha-token".to_string()))
     );
     let fallback_assets: Vec<String> = source
         .fallback
@@ -353,6 +440,101 @@ async fn fallback_is_used_only_when_the_primary_does_not_list_the_asset() {
     assert_eq!(fallback_assets, assets(&["AAA", "CCC"]));
     assert_eq!(store.last_stored_hour("BBB").await.unwrap(), None);
     assert_eq!(store.last_stored_hour("CCC").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn mapped_coin_ids_reach_the_source_and_missing_ids_ask_for_a_choice() {
+    let candidates = vec![candidate("beta-one"), candidate("beta-two")];
+    let source = FakeSource::new(
+        "coingecko",
+        &[
+            ("AAA", Behavior::Hourly(decimal("2"))),
+            ("BBB", Behavior::NeedsCoinId(candidates.clone())),
+            ("BTC", Behavior::Hourly(decimal("3"))),
+        ],
+    );
+    let store = InMemoryPriceStore::default();
+
+    let report = refresh_prices(
+        &store,
+        &source,
+        &clock(),
+        &assets(&["AAA", "BBB"]),
+        &coin_ids(&[("AAA", "alpha-token"), ("CCC", "unused-id")]),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        source.coin_ids(),
+        [
+            ("AAA".to_string(), Some("alpha-token".to_string())),
+            ("BBB".to_string(), None),
+            ("BTC".to_string(), None),
+        ]
+        .into_iter()
+        .collect()
+    );
+    assert_eq!(
+        outcome_of(&report.assets, "BBB"),
+        &RefreshOutcome::NeedsCoinId { candidates }
+    );
+    assert!(matches!(
+        outcome_of(&report.assets, "AAA"),
+        RefreshOutcome::Stored { .. }
+    ));
+    assert_eq!(store.last_stored_hour("BBB").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn failures_carry_their_kind_and_retry_hint_without_stopping_other_assets() {
+    let cases = [
+        ("AAA", PriceFailureKind::RateLimited, true),
+        ("BBB", PriceFailureKind::Network, true),
+        ("CCC", PriceFailureKind::Status(500), true),
+        ("DDD", PriceFailureKind::Status(503), true),
+        ("EEE", PriceFailureKind::Status(404), false),
+        ("FFF", PriceFailureKind::Status(400), false),
+        ("GGG", PriceFailureKind::Status(499), false),
+        ("HHH", PriceFailureKind::Malformed, false),
+        ("III", PriceFailureKind::Other, false),
+    ];
+    let mut behaviors: Vec<(&str, Behavior)> = cases
+        .iter()
+        .map(|(asset, kind, _)| (*asset, Behavior::Fail(*kind)))
+        .collect();
+    behaviors.push(("BTC", Behavior::Hourly(decimal("4"))));
+    let source = FakeSource::new("binance", &behaviors);
+    let store = InMemoryPriceStore::default();
+    let names: Vec<String> = cases
+        .iter()
+        .map(|(asset, _, _)| (*asset).to_string())
+        .collect();
+
+    let report = refresh_prices(&store, &source, &clock(), &names, &no_coin_ids())
+        .await
+        .unwrap();
+
+    for (asset, expected_kind, expected_retryable) in cases {
+        match outcome_of(&report.assets, asset) {
+            RefreshOutcome::Failed {
+                kind,
+                retryable,
+                detail,
+            } => {
+                assert_eq!(*kind, expected_kind, "{asset}");
+                assert_eq!(*retryable, expected_retryable, "{asset}");
+                assert!(detail.contains("binance"), "{asset}: {detail}");
+            }
+            other => panic!("{asset}: {other:?}"),
+        }
+    }
+    assert!(matches!(
+        outcome_of(&report.assets, "BTC"),
+        RefreshOutcome::Stored { .. }
+    ));
+    assert!(!PriceFailureKind::Rejected.is_retryable());
+    assert!(!PriceFailureKind::Store.is_retryable());
 }
 
 #[tokio::test]
@@ -395,13 +577,20 @@ async fn hostile_batches_are_rejected_whole_without_stopping_other_assets() {
         .map(|(asset, _)| (*asset).to_string())
         .collect();
 
-    let report = refresh_prices(&store, &source, &clock(), &names)
+    let report = refresh_prices(&store, &source, &clock(), &names, &no_coin_ids())
         .await
         .unwrap();
 
     for (asset, _) in &cases {
         assert!(
-            matches!(outcome_of(&report.assets, asset), RefreshOutcome::Failed(_)),
+            matches!(
+                outcome_of(&report.assets, asset),
+                RefreshOutcome::Failed {
+                    kind: PriceFailureKind::Rejected,
+                    retryable: false,
+                    ..
+                }
+            ),
             "{asset}: {:?}",
             outcome_of(&report.assets, asset)
         );
@@ -423,7 +612,7 @@ async fn prices_are_rounded_half_even_to_eighteen_places() {
     let source = FakeSource::new(
         "binance",
         &[
-            ("BTC", Behavior::Unavailable),
+            ("BTC", Behavior::NotListed),
             (
                 "AAA",
                 Behavior::Fixed(vec![HourlyClose {
@@ -435,7 +624,7 @@ async fn prices_are_rounded_half_even_to_eighteen_places() {
     );
     let store = InMemoryPriceStore::default();
 
-    refresh_prices(&store, &source, &clock(), &assets(&["AAA"]))
+    refresh_prices(&store, &source, &clock(), &assets(&["AAA"]), &no_coin_ids())
         .await
         .unwrap();
 
@@ -455,17 +644,27 @@ async fn malformed_symbols_and_source_names_never_reach_storage() {
     let store = InMemoryPriceStore::default();
     let hostile = assets(&["btc", "BTC/../X", "", "ABCDEFGHIJKLMNOPQRSTU", "ÉTH"]);
 
-    let report = refresh_prices(&store, &source, &clock(), &hostile)
+    let report = refresh_prices(&store, &source, &clock(), &hostile, &no_coin_ids())
         .await
         .unwrap();
 
     let requested: Vec<String> = source.calls().into_iter().map(|(asset, _)| asset).collect();
     assert_eq!(requested, assets(&["BTC"]));
     assert_eq!(report.assets.len(), hostile.len() + 1);
-    assert!(report
-        .assets
-        .iter()
-        .all(|refresh| matches!(refresh.outcome, RefreshOutcome::Failed(_))));
+    assert!(report.assets.iter().all(|refresh| matches!(
+        refresh.outcome,
+        RefreshOutcome::Failed {
+            retryable: false,
+            ..
+        }
+    )));
+    assert!(matches!(
+        outcome_of(&report.assets, "BTC"),
+        RefreshOutcome::Failed {
+            kind: PriceFailureKind::Rejected,
+            ..
+        }
+    ));
     assert_eq!(store.last_stored_hour("BTC").await.unwrap(), None);
 }
 
@@ -479,7 +678,7 @@ async fn fetches_run_concurrently_but_never_above_the_bound() {
     let source = FakeSource::new("binance", &behaviors);
     let store = InMemoryPriceStore::default();
 
-    refresh_prices(&store, &source, &clock(), &names)
+    refresh_prices(&store, &source, &clock(), &names, &no_coin_ids())
         .await
         .unwrap();
 
@@ -490,6 +689,574 @@ async fn fetches_run_concurrently_but_never_above_the_bound() {
         "{max_in_flight}"
     );
     assert_eq!(source.calls().len(), 10);
+}
+
+fn june(day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 6, day).unwrap_or_else(|| panic!("nilai kosong"))
+}
+
+fn whole_days(first: NaiveDate, after_last: NaiveDate) -> HourRange {
+    HourRange::new(day_start(first), day_start(after_last))
+        .unwrap_or_else(|error| panic!("{error:?}"))
+}
+
+fn btc_call(range: HourRange) -> (String, HourRange) {
+    ("BTC".to_string(), range)
+}
+
+fn refresh_of<'a>(report: &'a [AssetRefresh], asset: &str) -> &'a AssetRefresh {
+    report
+        .iter()
+        .find(|refresh| refresh.asset == asset)
+        .unwrap_or_else(|| panic!("{asset} tidak ada di laporan"))
+}
+
+async fn seed_daily_closes(store: &InMemoryPriceStore, asset: &str, days: &[NaiveDate]) {
+    let closes: Vec<HourlyClose> = days
+        .iter()
+        .map(|day| HourlyClose {
+            hour_start: daily_close_hour(*day),
+            close: decimal("3"),
+        })
+        .collect();
+    store
+        .insert_closes(asset, "binance", &closes)
+        .await
+        .unwrap_or_else(|error| panic!("{error:?}"));
+}
+
+async fn seed_june_except(store: &InMemoryPriceStore, first: u32, skipped: &[u32]) {
+    let days: Vec<NaiveDate> = (first..=14)
+        .filter(|day| !skipped.contains(day))
+        .map(june)
+        .collect();
+    seed_daily_closes(store, "BTC", &days).await;
+}
+
+fn tail_of_june_15() -> HourRange {
+    HourRange::new(hour(15, 0), hour(15, 10)).unwrap_or_else(|error| panic!("{error:?}"))
+}
+
+#[tokio::test]
+async fn one_interior_gap_is_fetched_as_one_range_and_a_rerun_asks_for_nothing() {
+    let store = InMemoryPriceStore::default();
+    seed_june_except(&store, 1, &[5, 6, 7]).await;
+    let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
+
+    let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        source.calls(),
+        vec![
+            btc_call(tail_of_june_15()),
+            btc_call(whole_days(june(5), june(8)))
+        ]
+    );
+    let btc = refresh_of(&report.assets, "BTC");
+    assert_eq!(
+        btc.outcome,
+        RefreshOutcome::Stored {
+            source: "binance".to_string(),
+            requested: tail_of_june_15(),
+            inserted: 10,
+        }
+    );
+    assert_eq!(
+        (btc.gap_days_filled, btc.gap_days_remaining),
+        (Some(3), Some(0))
+    );
+    assert_eq!(
+        store
+            .daily_closes("BTC", june(1), june(14))
+            .await
+            .unwrap()
+            .len(),
+        14
+    );
+    assert_eq!(
+        store
+            .price_series("BTC", PriceInterval::OneHour, whole_days(june(5), june(8)))
+            .await
+            .unwrap()
+            .len(),
+        72
+    );
+
+    let again = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+        .await
+        .unwrap();
+
+    assert_eq!(source.calls().len(), 2);
+    let btc = refresh_of(&again.assets, "BTC");
+    assert_eq!(btc.outcome, RefreshOutcome::UpToDate);
+    assert_eq!(
+        (btc.gap_days_filled, btc.gap_days_remaining),
+        (Some(0), Some(0))
+    );
+}
+
+#[tokio::test]
+async fn separate_gaps_are_fetched_as_separate_ranges_oldest_first() {
+    let store = InMemoryPriceStore::default();
+    seed_june_except(&store, 1, &[3, 8, 9]).await;
+    let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
+
+    let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        source.calls(),
+        vec![
+            btc_call(tail_of_june_15()),
+            btc_call(whole_days(june(3), june(4))),
+            btc_call(whole_days(june(8), june(10))),
+        ]
+    );
+    let btc = refresh_of(&report.assets, "BTC");
+    assert_eq!(
+        (btc.gap_days_filled, btc.gap_days_remaining),
+        (Some(3), Some(0))
+    );
+}
+
+#[tokio::test]
+async fn days_before_the_first_stored_close_are_not_gaps() {
+    let store = InMemoryPriceStore::default();
+    seed_june_except(&store, 10, &[11]).await;
+    let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
+
+    let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        source.calls(),
+        vec![
+            btc_call(tail_of_june_15()),
+            btc_call(whole_days(june(11), june(12)))
+        ]
+    );
+    let btc = refresh_of(&report.assets, "BTC");
+    assert_eq!(
+        (btc.gap_days_filled, btc.gap_days_remaining),
+        (Some(1), Some(0))
+    );
+}
+
+#[tokio::test]
+async fn gap_ranges_beyond_the_cap_wait_for_the_next_refresh() {
+    let store = InMemoryPriceStore::default();
+    let beyond_cap = 5;
+    let runs = MAX_GAP_RANGES_PER_REFRESH + beyond_cap;
+    let first = june(14) - Duration::days(2 * i64::try_from(runs).unwrap());
+    let seeded: Vec<NaiveDate> = (0..=runs)
+        .map(|step| first + Duration::days(2 * i64::try_from(step).unwrap()))
+        .collect();
+    seed_daily_closes(&store, "BTC", &seeded).await;
+    let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
+
+    let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+        .await
+        .unwrap();
+
+    let expected_gaps: Vec<(String, HourRange)> = seeded
+        .iter()
+        .take(MAX_GAP_RANGES_PER_REFRESH)
+        .map(|day| {
+            btc_call(whole_days(
+                *day + Duration::days(1),
+                *day + Duration::days(2),
+            ))
+        })
+        .collect();
+    let calls = source.calls();
+    assert_eq!(calls[0], btc_call(tail_of_june_15()));
+    assert_eq!(calls[1..], expected_gaps[..]);
+    let btc = refresh_of(&report.assets, "BTC");
+    let cap = u32::try_from(MAX_GAP_RANGES_PER_REFRESH).unwrap();
+    let beyond_cap_days = u32::try_from(beyond_cap).unwrap();
+    assert_eq!(
+        (btc.gap_days_filled, btc.gap_days_remaining),
+        (Some(cap), Some(beyond_cap_days))
+    );
+
+    let next = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+        .await
+        .unwrap();
+    let btc = refresh_of(&next.assets, "BTC");
+    assert_eq!(
+        (btc.gap_days_filled, btc.gap_days_remaining),
+        (Some(beyond_cap_days), Some(0))
+    );
+    assert_eq!(source.calls().len(), 1 + runs);
+}
+
+#[tokio::test]
+async fn a_gap_the_source_cannot_fill_stays_remaining_and_keeps_the_tail_outcome() {
+    let gap_behaviors = [
+        Behavior::Fixed(Vec::new()),
+        Behavior::Fixed(vec![HourlyClose {
+            hour_start: hour(15, 10),
+            close: decimal("1"),
+        }]),
+        Behavior::Fail(PriceFailureKind::Network),
+        Behavior::NotListed,
+        Behavior::NeedsCoinId(vec![candidate("gamma")]),
+    ];
+    for gap_behavior in gap_behaviors {
+        let store = InMemoryPriceStore::default();
+        seed_june_except(&store, 1, &[5]).await;
+        let source = FakeSource::new(
+            "binance",
+            &[(
+                "BTC",
+                Behavior::Split {
+                    cutoff: hour(15, 0),
+                    before: Box::new(gap_behavior),
+                    after: Box::new(Behavior::Hourly(decimal("2"))),
+                },
+            )],
+        );
+
+        let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            source.calls(),
+            vec![
+                btc_call(tail_of_june_15()),
+                btc_call(whole_days(june(5), june(6)))
+            ]
+        );
+        let btc = refresh_of(&report.assets, "BTC");
+        assert_eq!(
+            btc.outcome,
+            RefreshOutcome::Stored {
+                source: "binance".to_string(),
+                requested: tail_of_june_15(),
+                inserted: 10,
+            }
+        );
+        assert_eq!(
+            (btc.gap_days_filled, btc.gap_days_remaining),
+            (Some(0), Some(1))
+        );
+        assert_eq!(
+            store
+                .price_series("BTC", PriceInterval::OneHour, whole_days(june(5), june(6)))
+                .await
+                .unwrap(),
+            Vec::new()
+        );
+    }
+}
+
+#[tokio::test]
+async fn todays_close_is_not_a_gap_until_its_hour_has_ended() {
+    let seeded_store = || async {
+        let store = InMemoryPriceStore::default();
+        seed_daily_closes(&store, "BTC", &[june(10), june(11), june(12)]).await;
+        store
+            .insert_closes(
+                "BTC",
+                "binance",
+                &[HourlyClose {
+                    hour_start: hour(15, 22),
+                    close: decimal("3"),
+                }],
+            )
+            .await
+            .unwrap();
+        store
+    };
+
+    let store = seeded_store().await;
+    let source = FakeSource::new("binance", &[("BTC", Behavior::Fixed(Vec::new()))]);
+    let during_the_last_hour = FixedClock(hour(15, 23) + Duration::minutes(59));
+    let report = refresh_prices(&store, &source, &during_the_last_hour, &[], &no_coin_ids())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        source.calls(),
+        vec![btc_call(whole_days(june(13), june(15)))]
+    );
+    let btc = refresh_of(&report.assets, "BTC");
+    assert_eq!(btc.outcome, RefreshOutcome::UpToDate);
+    assert_eq!(
+        (btc.gap_days_filled, btc.gap_days_remaining),
+        (Some(0), Some(2))
+    );
+
+    let store = seeded_store().await;
+    let source = FakeSource::new("binance", &[("BTC", Behavior::Fixed(Vec::new()))]);
+    let report = refresh_prices(
+        &store,
+        &source,
+        &FixedClock(hour(16, 0)),
+        &[],
+        &no_coin_ids(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        source.calls(),
+        vec![
+            btc_call(HourRange::new(hour(15, 23), hour(16, 0)).unwrap()),
+            btc_call(whole_days(june(13), june(16))),
+        ]
+    );
+    let btc = refresh_of(&report.assets, "BTC");
+    assert_eq!(
+        (btc.gap_days_filled, btc.gap_days_remaining),
+        (Some(0), Some(3))
+    );
+}
+
+#[tokio::test]
+async fn an_asset_without_any_stored_close_gets_no_gap_requests() {
+    let store = InMemoryPriceStore::default();
+    let source = FakeSource::new("binance", &[("BTC", Behavior::Fixed(Vec::new()))]);
+
+    let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+        .await
+        .unwrap();
+
+    let end = hour(15, 10);
+    assert_eq!(
+        source.calls(),
+        vec![btc_call(
+            HourRange::new(end - Duration::days(BACKFILL_DAYS), end).unwrap()
+        )]
+    );
+    let btc = refresh_of(&report.assets, "BTC");
+    assert_eq!(
+        (btc.gap_days_filled, btc.gap_days_remaining),
+        (Some(0), Some(0))
+    );
+}
+
+struct DailyReadFailingStore {
+    inner: InMemoryPriceStore,
+    successful_reads: AtomicUsize,
+}
+
+impl PriceStore for DailyReadFailingStore {
+    async fn last_stored_hour(&self, asset: &str) -> Result<Option<DateTime<Utc>>, AppError> {
+        self.inner.last_stored_hour(asset).await
+    }
+
+    async fn insert_closes(
+        &self,
+        asset: &str,
+        source: &str,
+        closes: &[HourlyClose],
+    ) -> Result<u64, AppError> {
+        self.inner.insert_closes(asset, source, closes).await
+    }
+
+    async fn latest_close(&self, asset: &str) -> Result<Option<HourlyClose>, AppError> {
+        self.inner.latest_close(asset).await
+    }
+
+    async fn daily_closes(
+        &self,
+        asset: &str,
+        first_day: NaiveDate,
+        last_day: NaiveDate,
+    ) -> Result<BTreeMap<NaiveDate, Decimal>, AppError> {
+        self.successful_reads
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .map_err(|_| AppError::Store("baca harga harian gagal".to_string()))?;
+        self.inner.daily_closes(asset, first_day, last_day).await
+    }
+
+    async fn price_series(
+        &self,
+        asset: &str,
+        interval: PriceInterval,
+        range: HourRange,
+    ) -> Result<Vec<PricePoint>, AppError> {
+        self.inner.price_series(asset, interval, range).await
+    }
+}
+
+#[tokio::test]
+async fn gap_counts_are_unknown_when_the_daily_read_fails_and_the_tail_is_kept() {
+    for (successful_reads, expected_calls) in [(0, 1), (1, 2)] {
+        let store = DailyReadFailingStore {
+            inner: InMemoryPriceStore::default(),
+            successful_reads: AtomicUsize::new(successful_reads),
+        };
+        seed_june_except(&store.inner, 1, &[5]).await;
+        let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
+
+        let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+            .await
+            .unwrap();
+
+        let btc = refresh_of(&report.assets, "BTC");
+        assert_eq!(
+            btc.outcome,
+            RefreshOutcome::Stored {
+                source: "binance".to_string(),
+                requested: tail_of_june_15(),
+                inserted: 10,
+            },
+            "{successful_reads}"
+        );
+        assert_eq!(
+            (btc.gap_days_filled, btc.gap_days_remaining),
+            (None, None),
+            "{successful_reads}"
+        );
+        assert_eq!(source.calls().len(), expected_calls, "{successful_reads}");
+    }
+}
+
+#[tokio::test]
+async fn a_mapped_coin_id_reaches_the_gap_request() {
+    let store = InMemoryPriceStore::default();
+    let days: Vec<NaiveDate> = (1..=14).filter(|day| *day != 9).map(june).collect();
+    seed_daily_closes(&store, "AAA", &days).await;
+    let source = FakeSource::new(
+        "coingecko",
+        &[
+            ("AAA", Behavior::Hourly(decimal("2"))),
+            ("BTC", Behavior::Hourly(decimal("3"))),
+        ],
+    );
+
+    let report = refresh_prices(
+        &store,
+        &source,
+        &clock(),
+        &assets(&["AAA"]),
+        &coin_ids(&[("AAA", "alpha-token")]),
+    )
+    .await
+    .unwrap();
+
+    let aaa_calls: Vec<HourRange> = source
+        .calls()
+        .into_iter()
+        .filter(|(asset, _)| asset == "AAA")
+        .map(|(_, range)| range)
+        .collect();
+    assert_eq!(
+        aaa_calls,
+        vec![tail_of_june_15(), whole_days(june(9), june(10))]
+    );
+    assert_eq!(
+        source.coin_ids().get("AAA"),
+        Some(&Some("alpha-token".to_string()))
+    );
+    let aaa = refresh_of(&report.assets, "AAA");
+    assert_eq!(
+        (aaa.gap_days_filled, aaa.gap_days_remaining),
+        (Some(1), Some(0))
+    );
+}
+
+#[tokio::test]
+async fn gaps_are_not_checked_when_the_tail_does_not_succeed() {
+    let tail_behaviors = [
+        Behavior::NotListed,
+        Behavior::Fail(PriceFailureKind::RateLimited),
+        Behavior::NeedsCoinId(vec![candidate("delta")]),
+    ];
+    for tail_behavior in tail_behaviors {
+        let store = InMemoryPriceStore::default();
+        seed_june_except(&store, 1, &[5, 6]).await;
+        let source = FakeSource::new("binance", &[("BTC", tail_behavior)]);
+
+        let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+            .await
+            .unwrap();
+
+        assert_eq!(source.calls(), vec![btc_call(tail_of_june_15())]);
+        let btc = refresh_of(&report.assets, "BTC");
+        assert!(
+            !matches!(
+                btc.outcome,
+                RefreshOutcome::Stored { .. } | RefreshOutcome::UpToDate
+            ),
+            "{:?}",
+            btc.outcome
+        );
+        assert_eq!((btc.gap_days_filled, btc.gap_days_remaining), (None, None));
+    }
+}
+
+fn year_2025(month: u32, day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(2025, month, day).unwrap_or_else(|| panic!("nilai kosong"))
+}
+
+fn every_day_except(first: NaiveDate, skipped: &[NaiveDate]) -> Vec<NaiveDate> {
+    first
+        .iter_days()
+        .take_while(|day| *day <= june(14))
+        .filter(|day| !skipped.contains(day))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_gap_window_starts_exactly_on_the_first_backfill_day() {
+    let window_start = year_2025(6, 15);
+    assert_eq!(
+        (hour(15, 10) - Duration::days(BACKFILL_DAYS)).date_naive(),
+        window_start
+    );
+    let interior_gap = NaiveDate::from_ymd_opt(2026, 1, 10).unwrap();
+    let interior_call = btc_call(whole_days(interior_gap, interior_gap + Duration::days(1)));
+
+    let store = InMemoryPriceStore::default();
+    let mut days = vec![year_2025(6, 14)];
+    days.extend(every_day_except(year_2025(6, 16), &[interior_gap]));
+    seed_daily_closes(&store, "BTC", &days).await;
+    let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
+    let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        source.calls(),
+        vec![btc_call(tail_of_june_15()), interior_call.clone()]
+    );
+    let btc = refresh_of(&report.assets, "BTC");
+    assert_eq!(
+        (btc.gap_days_filled, btc.gap_days_remaining),
+        (Some(1), Some(0))
+    );
+
+    let store = InMemoryPriceStore::default();
+    let days = every_day_except(window_start, &[year_2025(6, 16), interior_gap]);
+    seed_daily_closes(&store, "BTC", &days).await;
+    let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
+    let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        source.calls(),
+        vec![
+            btc_call(tail_of_june_15()),
+            btc_call(whole_days(year_2025(6, 16), year_2025(6, 17))),
+            interior_call,
+        ]
+    );
+    let btc = refresh_of(&report.assets, "BTC");
+    assert_eq!(
+        (btc.gap_days_filled, btc.gap_days_remaining),
+        (Some(2), Some(0))
+    );
 }
 
 async fn seeded_series_store() -> InMemoryPriceStore {
@@ -645,6 +1412,7 @@ async fn settings_default_to_btc_and_zero_risk_free_and_round_trip() {
         .collect(),
         backup_target: Some("D:/backup".to_string()),
         backup_interval_hours: Some(24),
+        coin_ids: coin_ids(&[("AAA", "alpha-token"), ("ETH", "ethereum")]),
     };
     update_settings(&store, &edited).await.unwrap();
     assert_eq!(load_settings(&store).await.unwrap(), edited);
@@ -727,6 +1495,14 @@ async fn invalid_settings_are_rejected_and_not_saved() {
             backup_interval_hours: Some(8761),
             ..base.clone()
         },
+        Settings {
+            coin_ids: coin_ids(&[("USDT", "tether")]),
+            ..base.clone()
+        },
+        Settings {
+            coin_ids: coin_ids(&[("aaa", "alpha-token")]),
+            ..base.clone()
+        },
     ];
     for settings in invalid {
         let outcome = update_settings(&store, &settings).await;
@@ -757,6 +1533,244 @@ async fn invalid_settings_are_rejected_and_not_saved() {
     };
     store.save_settings(&full).await.unwrap();
     assert_eq!(load_settings(&store).await.unwrap(), full);
+}
+
+#[tokio::test]
+async fn coin_id_map_is_checked_key_by_key_before_saving() {
+    let store = InMemorySettingsStore::default();
+    let with_ids = |ids: BTreeMap<String, String>| Settings {
+        coin_ids: ids,
+        ..Settings::default()
+    };
+    let longest_id = "a".repeat(MAX_COIN_ID_BYTES);
+    let longest_symbol = "A".repeat(20);
+    let good = with_ids(coin_ids(&[
+        ("AAA", "alpha-token"),
+        ("BTC", "bitcoin"),
+        ("B2B", "b2b_network-2"),
+        ("CCC", &longest_id),
+        (&longest_symbol, "z"),
+    ]));
+    update_settings(&store, &good).await.unwrap();
+    assert_eq!(load_settings(&store).await.unwrap(), good);
+
+    let too_long_id = "a".repeat(MAX_COIN_ID_BYTES + 1);
+    let too_long_symbol = "A".repeat(21);
+    let invalid_pairs: Vec<(&str, &str)> = vec![
+        ("AAA", "Alpha-Token"),
+        ("AAA", "ALPHA"),
+        ("AAA", "alpha/token"),
+        ("AAA", "../coins/list"),
+        ("AAA", ".."),
+        ("AAA", "alpha token"),
+        ("AAA", "alpha?x=1"),
+        ("AAA", "alpha%2Ftoken"),
+        ("AAA", "\u{e9}th"),
+        ("AAA", ""),
+        ("AAA", &too_long_id),
+        ("aaa", "alpha-token"),
+        ("Aaa", "alpha-token"),
+        ("A-A", "alpha-token"),
+        ("", "alpha-token"),
+        (&too_long_symbol, "alpha-token"),
+        ("USDT", "tether"),
+    ];
+    for (asset, id) in invalid_pairs {
+        let settings = with_ids(coin_ids(&[(asset, id)]));
+        let outcome = update_settings(&store, &settings).await;
+        assert!(
+            matches!(outcome, Err(AppError::InvalidSettings(_))),
+            "{asset:?} {id:?}: {outcome:?}"
+        );
+    }
+    assert_eq!(load_settings(&store).await.unwrap(), good);
+
+    let entries = |count: usize| {
+        with_ids(
+            (0..count)
+                .map(|index| (format!("A{index}"), format!("token-{index}")))
+                .collect(),
+        )
+    };
+    let full = entries(MAX_COIN_ID_ENTRIES);
+    update_settings(&store, &full).await.unwrap();
+    assert!(matches!(
+        update_settings(&store, &entries(MAX_COIN_ID_ENTRIES + 1)).await,
+        Err(AppError::InvalidSettings(_))
+    ));
+    assert_eq!(load_settings(&store).await.unwrap(), full);
+}
+
+#[test]
+fn coin_id_rule_errors_clip_hostile_input() {
+    assert!(validate_coin_id("alpha-token").is_ok());
+    let hostile = "A".repeat(1024 * 1024);
+    let message = validate_coin_id(&hostile).unwrap_err().to_string();
+    assert!(message.len() < 300, "{} byte", message.len());
+}
+
+struct InsertFailingStore {
+    inner: InMemoryPriceStore,
+    failing_asset: &'static str,
+}
+
+impl PriceStore for InsertFailingStore {
+    async fn last_stored_hour(&self, asset: &str) -> Result<Option<DateTime<Utc>>, AppError> {
+        self.inner.last_stored_hour(asset).await
+    }
+
+    async fn insert_closes(
+        &self,
+        asset: &str,
+        source: &str,
+        closes: &[HourlyClose],
+    ) -> Result<u64, AppError> {
+        if asset == self.failing_asset {
+            return Err(AppError::Store("disk penuh".to_string()));
+        }
+        self.inner.insert_closes(asset, source, closes).await
+    }
+
+    async fn latest_close(&self, asset: &str) -> Result<Option<HourlyClose>, AppError> {
+        self.inner.latest_close(asset).await
+    }
+
+    async fn daily_closes(
+        &self,
+        asset: &str,
+        first_day: NaiveDate,
+        last_day: NaiveDate,
+    ) -> Result<BTreeMap<NaiveDate, Decimal>, AppError> {
+        self.inner.daily_closes(asset, first_day, last_day).await
+    }
+
+    async fn price_series(
+        &self,
+        asset: &str,
+        interval: PriceInterval,
+        range: HourRange,
+    ) -> Result<Vec<PricePoint>, AppError> {
+        self.inner.price_series(asset, interval, range).await
+    }
+}
+
+#[tokio::test]
+async fn store_failures_are_reported_as_store_and_not_retryable() {
+    let store = InsertFailingStore {
+        inner: InMemoryPriceStore::default(),
+        failing_asset: "AAA",
+    };
+    let source = FakeSource::new(
+        "binance",
+        &[
+            ("AAA", Behavior::Hourly(decimal("1"))),
+            ("BBB", Behavior::Hourly(decimal("2"))),
+            ("BTC", Behavior::Hourly(decimal("3"))),
+        ],
+    );
+
+    let report = refresh_prices(
+        &store,
+        &source,
+        &clock(),
+        &assets(&["AAA", "BBB"]),
+        &no_coin_ids(),
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        outcome_of(&report.assets, "AAA"),
+        RefreshOutcome::Failed {
+            kind: PriceFailureKind::Store,
+            retryable: false,
+            detail,
+        } if detail.contains("disk penuh")
+    ));
+    for asset in ["BBB", "BTC"] {
+        assert!(
+            matches!(
+                outcome_of(&report.assets, asset),
+                RefreshOutcome::Stored { .. }
+            ),
+            "{asset}"
+        );
+    }
+    assert_eq!(store.last_stored_hour("AAA").await.unwrap(), None);
+}
+
+#[test]
+fn only_rate_limits_network_errors_and_5xx_are_retryable() {
+    let cases = [
+        (PriceFailureKind::Status(0), false),
+        (PriceFailureKind::Status(499), false),
+        (PriceFailureKind::Status(500), true),
+        (PriceFailureKind::Status(599), true),
+        (PriceFailureKind::Status(600), false),
+        (PriceFailureKind::RateLimited, true),
+        (PriceFailureKind::Network, true),
+        (PriceFailureKind::Malformed, false),
+        (PriceFailureKind::Rejected, false),
+        (PriceFailureKind::Store, false),
+        (PriceFailureKind::Other, false),
+    ];
+    for (kind, expected) in cases {
+        assert_eq!(kind.is_retryable(), expected, "{kind:?}");
+    }
+}
+
+#[test]
+fn settings_debug_hides_coin_ids_and_target_assets() {
+    let settings = Settings {
+        target_allocation: [("QQQ".to_string(), decimal("0.25"))].into_iter().collect(),
+        coin_ids: coin_ids(&[("ZZZ", "zeta-hidden-token")]),
+        ..Settings::default()
+    };
+
+    let rendered = format!("{settings:?}");
+
+    for secret in ["QQQ", "0.25", "ZZZ", "zeta-hidden-token"] {
+        assert!(!rendered.contains(secret), "{secret} bocor: {rendered}");
+    }
+    assert!(rendered.contains("coin_id_count: 1"), "{rendered}");
+    assert!(rendered.contains("target_count: 1"), "{rendered}");
+}
+
+struct FakeDirectory {
+    calls: AtomicUsize,
+}
+
+impl CoinDirectory for FakeDirectory {
+    async fn coin_candidates(&self, asset: &str) -> Result<Vec<CoinCandidate>, AppError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![CoinCandidate {
+            id: format!("{}-token", asset.to_lowercase()),
+            symbol: asset.to_lowercase(),
+            name: asset.to_string(),
+        }])
+    }
+}
+
+#[tokio::test]
+async fn candidate_lookup_validates_the_symbol_before_asking_the_directory() {
+    let directory = FakeDirectory {
+        calls: AtomicUsize::new(0),
+    };
+    for asset in ["", "aaa", "AAA/../X", "AAA&x=1", "USDT"] {
+        assert!(
+            matches!(
+                coin_id_candidates(&directory, asset).await,
+                Err(AppError::InvalidQuery(_))
+            ),
+            "{asset:?}"
+        );
+    }
+    assert_eq!(directory.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        coin_id_candidates(&directory, "AAA").await.unwrap()[0].id,
+        "aaa-token"
+    );
+    assert_eq!(directory.calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]
