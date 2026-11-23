@@ -8,6 +8,7 @@ use ledger_app::{
     update_settings, valuation, AllocationDrift, AnalyticsReturns, AppError, Clock, DailyCloses,
     DailyReturn, EventDraft, HourlyClose, InMemoryLedgerStore, InMemoryPriceStore,
     InMemorySettingsStore, LedgerStore, PriceStore, RiskWindow, SaltSource, Settings, Undefined,
+    STALE_AFTER_HOURS,
 };
 use ledger_core::{Event, EventType};
 use ledger_hash::Hash;
@@ -46,6 +47,10 @@ fn at(day_of_month: u32, hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
 
 fn noon(day_of_month: u32) -> DateTime<Utc> {
     at(day_of_month, 12, 0, 0)
+}
+
+fn valuation_clock() -> FixedClock {
+    FixedClock(at(28, 0, 0, 0))
 }
 
 fn cash(event_type: EventType, amount: &str, occurred_at: DateTime<Utc>) -> EventDraft {
@@ -423,7 +428,9 @@ async fn valuation_weights_drift_and_unrealized_pnl() {
         .await
         .unwrap();
 
-    let valued = valuation(&ledger, &prices).await.unwrap();
+    let valued = valuation(&ledger, &prices, &valuation_clock())
+        .await
+        .unwrap();
 
     assert_eq!(valued.cash, decimal("599"));
     let order: Vec<&str> = valued
@@ -438,9 +445,13 @@ async fn valuation_weights_drift_and_unrealized_pnl() {
     );
     let aaa = &valued.holdings[0];
     assert_eq!(aaa.priced_at, Some(at(2, 6, 0, 0)));
+    assert!(aaa.stale);
     assert_eq!(aaa.value, Some(decimal("400.00000000")));
     assert_eq!(aaa.unrealized_pnl, Some(decimal("100")));
     assert_eq!(valued.total_value, Some(decimal("1099")));
+    assert!(!valued.is_partial);
+    assert_eq!(aaa.weight, Some(decimal("400.00000000") / decimal("1099")));
+    assert_eq!(valued.cash_weight, Some(decimal("599") / decimal("1099")));
     let weight_sum = valued.cash_weight.unwrap()
         + valued
             .holdings
@@ -470,25 +481,109 @@ async fn valuation_weights_drift_and_unrealized_pnl() {
 }
 
 #[tokio::test]
-async fn unpriced_holdings_withhold_totals_and_weights_but_usdt_is_one() {
+async fn holdings_turn_stale_only_after_more_than_a_day_without_a_close() {
     let ledger = ledger_with(vec![
         cash(EventType::Deposit, "1000", noon(1)),
         trade(EventType::FiatBuy, "USDT", "50", "1", "0", noon(1)),
+        trade(EventType::Buy, "AAA", "2", "10", "0", noon(1)),
         trade(EventType::Buy, "ZZZ", "1", "10", "0", noon(1)),
     ])
     .await;
     let prices = InMemoryPriceStore::default();
+    let priced_at = at(5, 7, 0, 0);
+    prices
+        .insert_closes(
+            "AAA",
+            "binance",
+            &[HourlyClose {
+                hour_start: priced_at,
+                close: decimal("12"),
+            }],
+        )
+        .await
+        .unwrap();
+    let stale_flags = |now: DateTime<Utc>| {
+        let ledger = &ledger;
+        let prices = &prices;
+        async move {
+            valuation(ledger, prices, &FixedClock(now))
+                .await
+                .unwrap()
+                .holdings
+                .into_iter()
+                .map(|holding| (holding.asset, holding.stale))
+                .collect::<BTreeMap<String, bool>>()
+        }
+    };
 
-    let valued = valuation(&ledger, &prices).await.unwrap();
+    for now in [
+        priced_at,
+        priced_at + Duration::hours(23),
+        priced_at + Duration::hours(STALE_AFTER_HOURS),
+    ] {
+        assert!(stale_flags(now).await.values().all(|stale| !stale), "{now}");
+    }
+    for now in [
+        priced_at + Duration::hours(STALE_AFTER_HOURS) + Duration::seconds(1),
+        priced_at + Duration::days(400),
+    ] {
+        let flags = stale_flags(now).await;
+        assert!(flags["AAA"], "{now}");
+        assert!(!flags["USDT"], "{now}");
+        assert!(!flags["ZZZ"], "{now}");
+    }
+}
 
+#[tokio::test]
+async fn unpriced_holdings_make_a_partial_valuation_weighted_by_the_priced_part() {
+    let ledger = ledger_with(vec![
+        cash(EventType::Deposit, "1000", noon(1)),
+        trade(EventType::FiatBuy, "USDT", "50", "1", "0", noon(1)),
+        trade(EventType::Buy, "AAA", "2", "100", "0", noon(1)),
+        trade(EventType::Buy, "ZZZ", "1", "10", "0", noon(1)),
+    ])
+    .await;
+    let prices = InMemoryPriceStore::default();
+    prices
+        .insert_closes(
+            "AAA",
+            "binance",
+            &[HourlyClose {
+                hour_start: at(27, 23, 0, 0),
+                close: decimal("120"),
+            }],
+        )
+        .await
+        .unwrap();
+
+    let valued = valuation(&ledger, &prices, &valuation_clock())
+        .await
+        .unwrap();
+
+    assert!(valued.is_partial);
     assert_eq!(valued.unpriced_assets, vec!["ZZZ".to_string()]);
     assert_eq!(valued.total_value, None);
-    assert_eq!(valued.priced_value, decimal("1040"));
-    assert!(valued
-        .holdings
-        .iter()
-        .all(|holding| holding.weight.is_none()));
-    assert_eq!(valued.cash_weight, None);
+    assert_eq!(valued.cash, decimal("790"));
+    assert_eq!(valued.priced_value, decimal("1080"));
+    let weight_of = |asset: &str| {
+        valued
+            .holdings
+            .iter()
+            .find(|holding| holding.asset == asset)
+            .unwrap()
+            .weight
+    };
+    assert_eq!(valued.cash_weight, Some(decimal("790") / decimal("1080")));
+    assert_eq!(weight_of("AAA"), Some(decimal("240") / decimal("1080")));
+    assert_eq!(weight_of("USDT"), Some(decimal("50") / decimal("1080")));
+    assert_eq!(weight_of("ZZZ"), None);
+    let weight_sum = valued.cash_weight.unwrap()
+        + valued
+            .holdings
+            .iter()
+            .filter_map(|holding| holding.weight)
+            .sum::<Decimal>();
+    assert!((weight_sum - Decimal::ONE).abs() < decimal("0.000000000001"));
     let usdt = valued
         .holdings
         .iter()
@@ -496,16 +591,114 @@ async fn unpriced_holdings_withhold_totals_and_weights_but_usdt_is_one() {
         .unwrap();
     assert_eq!(usdt.price, Some(Decimal::ONE));
     assert_eq!(usdt.value, Some(decimal("50")));
-    let drift = allocation_drift(&valued, &BTreeMap::new());
-    assert!(drift
-        .iter()
-        .all(|row| row.current_weight.is_none() && row.drift.is_none()));
 
-    let empty = valuation(&InMemoryLedgerStore::default(), &prices)
+    let targets: BTreeMap<String, Decimal> = [
+        ("AAA".to_string(), decimal("0.3")),
+        ("CCC".to_string(), decimal("0.2")),
+        ("ZZZ".to_string(), decimal("0.1")),
+        ("USDT".to_string(), decimal("0.4")),
+    ]
+    .into_iter()
+    .collect();
+    let drift = allocation_drift(&valued, &targets);
+    assert!(drift.iter().all(|row| row.drift.is_none()), "{drift:?}");
+    let by_asset: BTreeMap<_, _> = drift.iter().map(|row| (row.asset.as_str(), row)).collect();
+    assert_eq!(by_asset["AAA"].current_weight, weight_of("AAA"));
+    assert_eq!(by_asset["CCC"].current_weight, Some(Decimal::ZERO));
+    assert_eq!(by_asset["CCC"].target_weight, Some(decimal("0.2")));
+    assert_eq!(by_asset["ZZZ"].current_weight, None);
+    let usdt_row = by_asset["USDT"].current_weight.unwrap();
+    assert!((usdt_row - decimal("840") / decimal("1080")).abs() < decimal("0.000000000001"));
+
+    let empty = valuation(&InMemoryLedgerStore::default(), &prices, &valuation_clock())
         .await
         .unwrap();
+    assert!(!empty.is_partial);
     assert_eq!(empty.total_value, Some(Decimal::ZERO));
     assert_eq!(empty.cash_weight, None);
+}
+
+#[tokio::test]
+async fn a_partial_valuation_with_nothing_priced_above_zero_has_no_weights() {
+    let ledger = ledger_with(vec![
+        cash(EventType::Deposit, "20", noon(1)),
+        trade(EventType::Buy, "AAA", "1", "10", "0", noon(1)),
+        trade(EventType::Buy, "ZZZ", "1", "10", "0", noon(1)),
+    ])
+    .await;
+    let prices = InMemoryPriceStore::default();
+    prices
+        .insert_closes(
+            "AAA",
+            "binance",
+            &[HourlyClose {
+                hour_start: at(27, 23, 0, 0),
+                close: Decimal::ZERO,
+            }],
+        )
+        .await
+        .unwrap();
+
+    let valued = valuation(&ledger, &prices, &valuation_clock())
+        .await
+        .unwrap();
+
+    assert!(valued.is_partial);
+    assert_eq!(valued.cash, Decimal::ZERO);
+    assert_eq!(valued.priced_value, Decimal::ZERO);
+    assert_eq!(valued.total_value, None);
+    assert_eq!(valued.cash_weight, None);
+    assert!(valued
+        .holdings
+        .iter()
+        .all(|holding| holding.weight.is_none()));
+    let targets: BTreeMap<String, Decimal> = [
+        ("AAA".to_string(), decimal("0.5")),
+        ("CCC".to_string(), decimal("0.5")),
+    ]
+    .into_iter()
+    .collect();
+    assert!(allocation_drift(&valued, &targets)
+        .iter()
+        .all(|row| row.current_weight.is_none() && row.drift.is_none()));
+}
+
+#[tokio::test]
+async fn forward_risk_refuses_an_unpriced_holding_instead_of_using_partial_weights() {
+    let ledger = ledger_with(vec![
+        cash(EventType::Deposit, "1000", noon(1)),
+        trade(EventType::Buy, "AAA", "4", "100", "0", noon(1)),
+        trade(EventType::Buy, "ZZZ", "1", "10", "0", noon(1)),
+    ])
+    .await;
+    let prices = InMemoryPriceStore::default();
+    let first_price_day = day(1) - Duration::days(40);
+    seed_daily(&prices, "AAA", first_price_day, &wave(49, 100, 4)).await;
+    seed_daily(&prices, "BTC", first_price_day, &wave(49, 50_000, 900)).await;
+    let clock = FixedClock(at(10, 15, 0, 0));
+
+    let valued = valuation(&ledger, &prices, &clock).await.unwrap();
+    assert!(valued.is_partial);
+    assert!(valued.cash_weight.is_some());
+
+    let report = risk_report(
+        &ledger,
+        &prices,
+        &InMemorySettingsStore::default(),
+        &clock,
+        RiskWindow::ThirtyDays,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        report.forward,
+        Err(Undefined::UnpricedHoldings(vec!["ZZZ".to_string()]))
+    );
+    assert!(matches!(
+        report.historical.daily_returns.last().map(|daily| &daily.value),
+        Some(Err(Undefined::MissingPrice { asset, .. })) if asset == "ZZZ"
+    ));
 }
 
 #[tokio::test]
@@ -766,9 +959,13 @@ async fn partial_sells_keep_the_average_cost_and_a_full_sell_removes_the_holding
         .await
         .unwrap();
 
-    let valued = valuation(&ledger_with(partial.clone()).await, &prices)
-        .await
-        .unwrap();
+    let valued = valuation(
+        &ledger_with(partial.clone()).await,
+        &prices,
+        &valuation_clock(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(valued.cash, decimal("1597"));
     assert_eq!(valued.holdings.len(), 1);
@@ -782,7 +979,7 @@ async fn partial_sells_keep_the_average_cost_and_a_full_sell_removes_the_holding
 
     let mut closed = partial;
     closed.push(trade(EventType::Sell, "AAA", "6", "110", "0", noon(3)));
-    let valued = valuation(&ledger_with(closed).await, &prices)
+    let valued = valuation(&ledger_with(closed).await, &prices, &valuation_clock())
         .await
         .unwrap();
 
@@ -812,7 +1009,9 @@ async fn targets_summing_below_one_leave_untargeted_assets_without_a_target() {
         )
         .await
         .unwrap();
-    let valued = valuation(&ledger, &prices).await.unwrap();
+    let valued = valuation(&ledger, &prices, &valuation_clock())
+        .await
+        .unwrap();
     let targets: BTreeMap<String, Decimal> =
         [("AAA".to_string(), decimal("0.3"))].into_iter().collect();
 
