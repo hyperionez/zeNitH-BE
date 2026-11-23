@@ -5,7 +5,7 @@ use adapter_prices::{BinanceClient, CoinGeckoClient, HttpLimits};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ledger_app::{
     hour_floor, refresh_prices, Clock, FallbackPriceSource, HourlyClose, InMemoryPriceStore,
-    PriceFailureKind, PriceRefreshReport, PriceStore, RefreshOutcome,
+    PriceFailureKind, PriceRefreshReport, PriceStore, RefreshOutcome, SystemSleeper,
 };
 use rust_decimal::Decimal;
 use secrecy::SecretString;
@@ -64,6 +64,7 @@ async fn refresh_binance_at(base_url: &str, limits: HttpLimits) -> PriceRefreshR
         &InMemoryPriceStore::default(),
         &binance,
         &clock(),
+        &SystemSleeper,
         &[],
         &BTreeMap::new(),
     )
@@ -233,6 +234,7 @@ async fn coingecko_fallback_uses_only_mapped_ids_and_never_leaks_the_key() {
                 &store_with_btc_up_to_date().await,
                 source,
                 &clock(),
+                &SystemSleeper,
                 &names,
                 coin_ids,
             )
