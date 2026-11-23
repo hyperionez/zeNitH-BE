@@ -1,0 +1,21 @@
+[package]
+name = "ledger-price-purge"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ledger-app.workspace = true
+chrono.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+adapter-postgres.workspace = true
+rust_decimal.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

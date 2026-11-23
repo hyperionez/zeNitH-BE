@@ -1434,6 +1434,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ledger-price-purge"
+version = "0.1.0"
+dependencies = [
+ "adapter-postgres",
+ "chrono",
+ "ledger-app",
+ "rust_decimal",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "ledger-restore"
 version = "0.1.0"
 dependencies = [
