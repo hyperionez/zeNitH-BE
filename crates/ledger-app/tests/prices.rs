@@ -2,16 +2,19 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use ledger_app::{
-    clip_untrusted, coin_id_candidates, daily_close_hour, day_start, load_settings, price_series,
-    refresh_prices, update_settings, validate_coin_id, AppError, AssetRefresh, Clock,
-    CoinCandidate, CoinDirectory, FallbackPriceSource, HourRange, HourlyClose, InMemoryPriceStore,
-    InMemorySettingsStore, PriceFailureKind, PriceInterval, PriceLookup, PricePoint, PriceSource,
-    PriceStore, RefreshOutcome, Settings, SettingsStore, SourcedCloses, BACKFILL_DAYS,
+    accept_price_jump, clip_untrusted, coin_id_candidates, daily_close_hour, day_start,
+    load_settings, preview_source_closes, price_series, refresh_prices, update_settings,
+    validate_coin_id, AppError, AssetRefresh, Clock, CoinCandidate, CoinDirectory,
+    FallbackPriceSource, HourRange, HourlyClose, InMemoryPriceStore, InMemorySettingsStore,
+    PriceFailureKind, PriceInterval, PriceLookup, PricePoint, PriceSource, PriceStore,
+    RefreshOutcome, Settings, SettingsStore, Sleeper, SourcedCloses, BACKFILL_DAYS,
     MAX_COIN_ID_BYTES, MAX_COIN_ID_ENTRIES, MAX_CONCURRENT_PRICE_FETCHES,
-    MAX_GAP_RANGES_PER_REFRESH, MAX_TARGET_ALLOCATION_ENTRIES, MAX_UNTRUSTED_TEXT_CHARS,
+    MAX_GAP_RANGES_PER_REFRESH, MAX_PREVIEW_DAYS, MAX_PRICE_JUMP_RATIO,
+    MAX_TARGET_ALLOCATION_ENTRIES, MAX_UNTRUSTED_TEXT_CHARS, PRICE_JUMP_RETRY_DELAY,
 };
 use rust_decimal::Decimal;
 
@@ -35,6 +38,41 @@ enum Behavior {
         before: Box<Behavior>,
         after: Box<Behavior>,
     },
+    StepAt {
+        at: DateTime<Utc>,
+        before: Decimal,
+        after: Decimal,
+    },
+    Attempts(Vec<Behavior>),
+}
+
+#[derive(Default)]
+struct RecordingSleeper {
+    naps: Mutex<Vec<StdDuration>>,
+}
+
+impl RecordingSleeper {
+    fn naps(&self) -> Vec<StdDuration> {
+        self.naps
+            .lock()
+            .unwrap_or_else(|error| panic!("{error:?}"))
+            .clone()
+    }
+}
+
+struct NoSleep;
+
+impl Sleeper for NoSleep {
+    async fn sleep(&self, _duration: StdDuration) {}
+}
+
+impl Sleeper for RecordingSleeper {
+    async fn sleep(&self, duration: StdDuration) {
+        self.naps
+            .lock()
+            .unwrap_or_else(|error| panic!("{error:?}"))
+            .push(duration);
+    }
 }
 
 struct FakeSource {
@@ -86,10 +124,15 @@ impl PriceSource for FakeSource {
         coin_id: Option<&str>,
         range: HourRange,
     ) -> Result<PriceLookup, AppError> {
-        self.calls
-            .lock()
-            .unwrap_or_else(|error| panic!("{error:?}"))
-            .push((asset.to_string(), range));
+        let attempt = {
+            let mut calls = self
+                .calls
+                .lock()
+                .unwrap_or_else(|error| panic!("{error:?}"));
+            let attempt = calls.iter().filter(|(called, _)| called == asset).count();
+            calls.push((asset.to_string(), range));
+            attempt
+        };
         self.coin_ids
             .lock()
             .unwrap_or_else(|error| panic!("{error:?}"))
@@ -108,6 +151,10 @@ impl PriceSource for FakeSource {
             }))
         };
         let behavior = match self.behaviors.get(asset).cloned() {
+            Some(Behavior::Attempts(list)) => list.get(attempt).or(list.last()).cloned(),
+            other => other,
+        };
+        let behavior = match behavior {
             Some(Behavior::Split {
                 cutoff,
                 before,
@@ -129,12 +176,25 @@ impl PriceSource for FakeSource {
                     .collect(),
             ),
             Some(Behavior::Fixed(closes)) => sourced(closes),
+            Some(Behavior::StepAt { at, before, after }) => sourced(
+                (0..range.hour_count())
+                    .map(|offset| {
+                        let hour_start = range.start() + Duration::hours(offset);
+                        HourlyClose {
+                            hour_start,
+                            close: if hour_start < at { before } else { after },
+                        }
+                    })
+                    .collect(),
+            ),
             Some(Behavior::Fail(kind)) => Err(AppError::PriceSource {
                 kind,
                 detail: format!("{} gagal: {kind:?}", self.name),
             }),
             Some(Behavior::NeedsCoinId(candidates)) => Ok(PriceLookup::NeedsCoinId(candidates)),
-            Some(Behavior::NotListed | Behavior::Split { .. }) | None => Ok(PriceLookup::NotListed),
+            Some(Behavior::NotListed | Behavior::Split { .. } | Behavior::Attempts(_)) | None => {
+                Ok(PriceLookup::NotListed)
+            }
         }
     }
 }
@@ -199,6 +259,7 @@ async fn new_assets_get_a_full_backfill_and_btc_is_always_included() {
         &store,
         &source,
         &clock(),
+        &NoSleep,
         &assets(&["ETH", "USDT", "ETH"]),
         &no_coin_ids(),
     )
@@ -248,7 +309,7 @@ async fn existing_assets_resume_after_the_last_stored_hour() {
         .unwrap();
     let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
 
-    let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+    let report = refresh_prices(&store, &source, &clock(), &NoSleep, &[], &no_coin_ids())
         .await
         .unwrap();
 
@@ -268,15 +329,22 @@ async fn existing_assets_resume_after_the_last_stored_hour() {
 async fn a_second_run_in_the_same_hour_fetches_nothing_and_changes_nothing() {
     let store = InMemoryPriceStore::default();
     let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("5")))]);
-    refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+    refresh_prices(&store, &source, &clock(), &NoSleep, &[], &no_coin_ids())
         .await
         .unwrap();
     let before = store.latest_close("BTC").await.unwrap();
 
     let later_same_hour = FixedClock(hour(15, 10) + Duration::minutes(59));
-    let report = refresh_prices(&store, &source, &later_same_hour, &[], &no_coin_ids())
-        .await
-        .unwrap();
+    let report = refresh_prices(
+        &store,
+        &source,
+        &later_same_hour,
+        &NoSleep,
+        &[],
+        &no_coin_ids(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(outcome_of(&report.assets, "BTC"), &RefreshOutcome::UpToDate);
     assert_eq!(source.calls().len(), 1);
@@ -334,9 +402,16 @@ async fn the_incomplete_current_hour_is_never_requested() {
     let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("5")))]);
     let just_before_the_hour = FixedClock(hour(15, 10) - Duration::nanoseconds(1));
 
-    refresh_prices(&store, &source, &just_before_the_hour, &[], &no_coin_ids())
-        .await
-        .unwrap();
+    refresh_prices(
+        &store,
+        &source,
+        &just_before_the_hour,
+        &NoSleep,
+        &[],
+        &no_coin_ids(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(source.calls()[0].1.end(), hour(15, 9));
 }
@@ -358,7 +433,7 @@ async fn a_long_absent_asset_is_capped_to_the_backfill_window() {
         .unwrap();
     let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
 
-    refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+    refresh_prices(&store, &source, &clock(), &NoSleep, &[], &no_coin_ids())
         .await
         .unwrap();
 
@@ -395,6 +470,7 @@ async fn fallback_is_used_only_when_the_primary_does_not_list_the_asset() {
         &store,
         &source,
         &clock(),
+        &NoSleep,
         &assets(&["AAA", "BBB", "CCC", "DDD"]),
         &coin_ids(&[("AAA", "alpha-token")]),
     )
@@ -459,6 +535,7 @@ async fn mapped_coin_ids_reach_the_source_and_missing_ids_ask_for_a_choice() {
         &store,
         &source,
         &clock(),
+        &NoSleep,
         &assets(&["AAA", "BBB"]),
         &coin_ids(&[("AAA", "alpha-token"), ("CCC", "unused-id")]),
     )
@@ -511,7 +588,7 @@ async fn failures_carry_their_kind_and_retry_hint_without_stopping_other_assets(
         .map(|(asset, _, _)| (*asset).to_string())
         .collect();
 
-    let report = refresh_prices(&store, &source, &clock(), &names, &no_coin_ids())
+    let report = refresh_prices(&store, &source, &clock(), &NoSleep, &names, &no_coin_ids())
         .await
         .unwrap();
 
@@ -577,7 +654,7 @@ async fn hostile_batches_are_rejected_whole_without_stopping_other_assets() {
         .map(|(asset, _)| (*asset).to_string())
         .collect();
 
-    let report = refresh_prices(&store, &source, &clock(), &names, &no_coin_ids())
+    let report = refresh_prices(&store, &source, &clock(), &NoSleep, &names, &no_coin_ids())
         .await
         .unwrap();
 
@@ -624,9 +701,16 @@ async fn prices_are_rounded_half_even_to_eighteen_places() {
     );
     let store = InMemoryPriceStore::default();
 
-    refresh_prices(&store, &source, &clock(), &assets(&["AAA"]), &no_coin_ids())
-        .await
-        .unwrap();
+    refresh_prices(
+        &store,
+        &source,
+        &clock(),
+        &NoSleep,
+        &assets(&["AAA"]),
+        &no_coin_ids(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(
         store
@@ -644,9 +728,16 @@ async fn malformed_symbols_and_source_names_never_reach_storage() {
     let store = InMemoryPriceStore::default();
     let hostile = assets(&["btc", "BTC/../X", "", "ABCDEFGHIJKLMNOPQRSTU", "ÉTH"]);
 
-    let report = refresh_prices(&store, &source, &clock(), &hostile, &no_coin_ids())
-        .await
-        .unwrap();
+    let report = refresh_prices(
+        &store,
+        &source,
+        &clock(),
+        &NoSleep,
+        &hostile,
+        &no_coin_ids(),
+    )
+    .await
+    .unwrap();
 
     let requested: Vec<String> = source.calls().into_iter().map(|(asset, _)| asset).collect();
     assert_eq!(requested, assets(&["BTC"]));
@@ -678,7 +769,7 @@ async fn fetches_run_concurrently_but_never_above_the_bound() {
     let source = FakeSource::new("binance", &behaviors);
     let store = InMemoryPriceStore::default();
 
-    refresh_prices(&store, &source, &clock(), &names, &no_coin_ids())
+    refresh_prices(&store, &source, &clock(), &NoSleep, &names, &no_coin_ids())
         .await
         .unwrap();
 
@@ -743,7 +834,7 @@ async fn one_interior_gap_is_fetched_as_one_range_and_a_rerun_asks_for_nothing()
     seed_june_except(&store, 1, &[5, 6, 7]).await;
     let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
 
-    let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+    let report = refresh_prices(&store, &source, &clock(), &NoSleep, &[], &no_coin_ids())
         .await
         .unwrap();
 
@@ -784,7 +875,7 @@ async fn one_interior_gap_is_fetched_as_one_range_and_a_rerun_asks_for_nothing()
         72
     );
 
-    let again = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+    let again = refresh_prices(&store, &source, &clock(), &NoSleep, &[], &no_coin_ids())
         .await
         .unwrap();
 
@@ -803,7 +894,7 @@ async fn separate_gaps_are_fetched_as_separate_ranges_oldest_first() {
     seed_june_except(&store, 1, &[3, 8, 9]).await;
     let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
 
-    let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+    let report = refresh_prices(&store, &source, &clock(), &NoSleep, &[], &no_coin_ids())
         .await
         .unwrap();
 
@@ -828,7 +919,7 @@ async fn days_before_the_first_stored_close_are_not_gaps() {
     seed_june_except(&store, 10, &[11]).await;
     let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
 
-    let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+    let report = refresh_prices(&store, &source, &clock(), &NoSleep, &[], &no_coin_ids())
         .await
         .unwrap();
 
@@ -858,7 +949,7 @@ async fn gap_ranges_beyond_the_cap_wait_for_the_next_refresh() {
     seed_daily_closes(&store, "BTC", &seeded).await;
     let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
 
-    let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+    let report = refresh_prices(&store, &source, &clock(), &NoSleep, &[], &no_coin_ids())
         .await
         .unwrap();
 
@@ -883,7 +974,7 @@ async fn gap_ranges_beyond_the_cap_wait_for_the_next_refresh() {
         (Some(cap), Some(beyond_cap_days))
     );
 
-    let next = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+    let next = refresh_prices(&store, &source, &clock(), &NoSleep, &[], &no_coin_ids())
         .await
         .unwrap();
     let btc = refresh_of(&next.assets, "BTC");
@@ -921,7 +1012,7 @@ async fn a_gap_the_source_cannot_fill_stays_remaining_and_keeps_the_tail_outcome
             )],
         );
 
-        let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+        let report = refresh_prices(&store, &source, &clock(), &NoSleep, &[], &no_coin_ids())
             .await
             .unwrap();
 
@@ -977,9 +1068,16 @@ async fn todays_close_is_not_a_gap_until_its_hour_has_ended() {
     let store = seeded_store().await;
     let source = FakeSource::new("binance", &[("BTC", Behavior::Fixed(Vec::new()))]);
     let during_the_last_hour = FixedClock(hour(15, 23) + Duration::minutes(59));
-    let report = refresh_prices(&store, &source, &during_the_last_hour, &[], &no_coin_ids())
-        .await
-        .unwrap();
+    let report = refresh_prices(
+        &store,
+        &source,
+        &during_the_last_hour,
+        &NoSleep,
+        &[],
+        &no_coin_ids(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(
         source.calls(),
@@ -998,6 +1096,7 @@ async fn todays_close_is_not_a_gap_until_its_hour_has_ended() {
         &store,
         &source,
         &FixedClock(hour(16, 0)),
+        &NoSleep,
         &[],
         &no_coin_ids(),
     )
@@ -1023,7 +1122,7 @@ async fn an_asset_without_any_stored_close_gets_no_gap_requests() {
     let store = InMemoryPriceStore::default();
     let source = FakeSource::new("binance", &[("BTC", Behavior::Fixed(Vec::new()))]);
 
-    let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+    let report = refresh_prices(&store, &source, &clock(), &NoSleep, &[], &no_coin_ids())
         .await
         .unwrap();
 
@@ -1098,7 +1197,7 @@ async fn gap_counts_are_unknown_when_the_daily_read_fails_and_the_tail_is_kept()
         seed_june_except(&store.inner, 1, &[5]).await;
         let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
 
-        let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+        let report = refresh_prices(&store, &source, &clock(), &NoSleep, &[], &no_coin_ids())
             .await
             .unwrap();
 
@@ -1138,6 +1237,7 @@ async fn a_mapped_coin_id_reaches_the_gap_request() {
         &store,
         &source,
         &clock(),
+        &NoSleep,
         &assets(&["AAA"]),
         &coin_ids(&[("AAA", "alpha-token")]),
     )
@@ -1177,7 +1277,7 @@ async fn gaps_are_not_checked_when_the_tail_does_not_succeed() {
         seed_june_except(&store, 1, &[5, 6]).await;
         let source = FakeSource::new("binance", &[("BTC", tail_behavior)]);
 
-        let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+        let report = refresh_prices(&store, &source, &clock(), &NoSleep, &[], &no_coin_ids())
             .await
             .unwrap();
 
@@ -1222,7 +1322,7 @@ async fn the_gap_window_starts_exactly_on_the_first_backfill_day() {
     days.extend(every_day_except(year_2025(6, 16), &[interior_gap]));
     seed_daily_closes(&store, "BTC", &days).await;
     let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
-    let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+    let report = refresh_prices(&store, &source, &clock(), &NoSleep, &[], &no_coin_ids())
         .await
         .unwrap();
 
@@ -1240,7 +1340,7 @@ async fn the_gap_window_starts_exactly_on_the_first_backfill_day() {
     let days = every_day_except(window_start, &[year_2025(6, 16), interior_gap]);
     seed_daily_closes(&store, "BTC", &days).await;
     let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
-    let report = refresh_prices(&store, &source, &clock(), &[], &no_coin_ids())
+    let report = refresh_prices(&store, &source, &clock(), &NoSleep, &[], &no_coin_ids())
         .await
         .unwrap();
 
@@ -1673,6 +1773,7 @@ async fn store_failures_are_reported_as_store_and_not_retryable() {
         &store,
         &source,
         &clock(),
+        &NoSleep,
         &assets(&["AAA", "BBB"]),
         &no_coin_ids(),
     )
@@ -1785,5 +1886,847 @@ fn untrusted_text_is_clipped_on_a_character_boundary() {
     assert_eq!(
         clip_untrusted(&"9".repeat(1024 * 1024)).len(),
         MAX_UNTRUSTED_TEXT_CHARS
+    );
+}
+
+fn hours_between(start: DateTime<Utc>, end: DateTime<Utc>) -> HourRange {
+    HourRange::new(start, end).unwrap_or_else(|error| panic!("{error:?}"))
+}
+
+fn jump_at(at: DateTime<Utc>, before: &str, after: &str) -> Behavior {
+    Behavior::StepAt {
+        at,
+        before: decimal(before),
+        after: decimal(after),
+    }
+}
+
+async fn seed_hours(
+    store: &InMemoryPriceStore,
+    asset: &str,
+    start: DateTime<Utc>,
+    count: i64,
+    close: &str,
+) {
+    let closes: Vec<HourlyClose> = (0..count)
+        .map(|offset| HourlyClose {
+            hour_start: start + Duration::hours(offset),
+            close: decimal(close),
+        })
+        .collect();
+    store
+        .insert_closes(asset, "binance", &closes)
+        .await
+        .unwrap_or_else(|error| panic!("{error:?}"));
+}
+
+async fn stored_closes(store: &InMemoryPriceStore, asset: &str) -> Vec<(DateTime<Utc>, Decimal)> {
+    store
+        .price_series(
+            asset,
+            PriceInterval::OneHour,
+            hours_between(hour(1, 0), hour(16, 0)),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{error:?}"))
+        .into_iter()
+        .map(|point| (point.bucket_start, point.close))
+        .collect()
+}
+
+async fn store_with_pending_btc_jump() -> InMemoryPriceStore {
+    let store = InMemoryPriceStore::default();
+    seed_hours(&store, "BTC", hour(14, 23), 1, "100").await;
+    seed_hours(&store, "BTC", hour(15, 0), 6, "101").await;
+    store
+}
+
+#[tokio::test]
+async fn a_tenfold_move_is_allowed_and_anything_beyond_it_is_a_jump() {
+    assert_eq!(MAX_PRICE_JUMP_RATIO, Decimal::TEN);
+    let cases = [
+        ("1000", false),
+        ("1000.000000000000000001", true),
+        ("10", false),
+        ("9.999999999999999999", true),
+    ];
+    for (candidate, is_jump) in cases {
+        let store = InMemoryPriceStore::default();
+        seed_hours(&store, "BTC", hour(15, 4), 1, "100").await;
+        let source = FakeSource::new(
+            "binance",
+            &[(
+                "BTC",
+                Behavior::Fixed(vec![HourlyClose {
+                    hour_start: hour(15, 5),
+                    close: decimal(candidate),
+                }]),
+            )],
+        );
+        let sleeper = RecordingSleeper::default();
+
+        let report = refresh_prices(&store, &source, &clock(), &sleeper, &[], &no_coin_ids())
+            .await
+            .unwrap();
+
+        let expected = if is_jump {
+            RefreshOutcome::JumpNeedsConfirmation {
+                hour: hour(15, 5),
+                previous_close: decimal("100"),
+                candidate_close: decimal(candidate),
+                inserted: 0,
+            }
+        } else {
+            RefreshOutcome::Stored {
+                source: "binance".to_string(),
+                requested: hours_between(hour(15, 5), hour(15, 10)),
+                inserted: 1,
+            }
+        };
+        assert_eq!(outcome_of(&report.assets, "BTC"), &expected, "{candidate}");
+        let latest = store
+            .latest_close("BTC")
+            .await
+            .unwrap()
+            .map(|close| close.close);
+        let kept = if is_jump { "100" } else { candidate };
+        assert_eq!(latest, Some(decimal(kept)), "{candidate}");
+        assert_eq!(sleeper.naps().len(), if is_jump { 2 } else { 0 });
+    }
+}
+
+#[tokio::test]
+async fn a_jump_against_the_last_stored_close_is_retried_then_needs_confirmation() {
+    assert_eq!(PRICE_JUMP_RETRY_DELAY, StdDuration::from_secs(2));
+    let store = InMemoryPriceStore::default();
+    seed_june_except(&store, 1, &[5]).await;
+    let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("31")))]);
+    let sleeper = RecordingSleeper::default();
+
+    let report = refresh_prices(&store, &source, &clock(), &sleeper, &[], &no_coin_ids())
+        .await
+        .unwrap();
+
+    assert_eq!(source.calls(), vec![btc_call(tail_of_june_15()); 3]);
+    assert_eq!(sleeper.naps(), vec![PRICE_JUMP_RETRY_DELAY; 2]);
+    let btc = refresh_of(&report.assets, "BTC");
+    assert_eq!(
+        btc.outcome,
+        RefreshOutcome::JumpNeedsConfirmation {
+            hour: hour(15, 0),
+            previous_close: decimal("3"),
+            candidate_close: decimal("31"),
+            inserted: 0,
+        }
+    );
+    assert_eq!((btc.gap_days_filled, btc.gap_days_remaining), (None, None));
+    assert_eq!(
+        store.latest_close("BTC").await.unwrap(),
+        Some(HourlyClose {
+            hour_start: daily_close_hour(june(14)),
+            close: decimal("3"),
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_persistent_jump_inside_the_batch_keeps_only_the_closes_before_it() {
+    let store = InMemoryPriceStore::default();
+    seed_hours(&store, "BTC", hour(14, 23), 1, "100").await;
+    seed_hours(&store, "ETH", hour(14, 23), 1, "5").await;
+    let source = FakeSource::new(
+        "binance",
+        &[
+            ("BTC", jump_at(hour(15, 6), "101", "2000")),
+            ("ETH", Behavior::Hourly(decimal("6"))),
+        ],
+    );
+    let sleeper = RecordingSleeper::default();
+
+    let report = refresh_prices(
+        &store,
+        &source,
+        &clock(),
+        &sleeper,
+        &assets(&["ETH"]),
+        &no_coin_ids(),
+    )
+    .await
+    .unwrap();
+
+    let after_jump = hours_between(hour(15, 6), hour(15, 10));
+    let btc_ranges: Vec<HourRange> = source
+        .calls()
+        .into_iter()
+        .filter(|(asset, _)| asset == "BTC")
+        .map(|(_, range)| range)
+        .collect();
+    assert_eq!(btc_ranges, vec![tail_of_june_15(), after_jump, after_jump]);
+    assert_eq!(sleeper.naps(), vec![PRICE_JUMP_RETRY_DELAY; 2]);
+    let btc = refresh_of(&report.assets, "BTC");
+    assert_eq!(
+        btc.outcome,
+        RefreshOutcome::JumpNeedsConfirmation {
+            hour: hour(15, 6),
+            previous_close: decimal("101"),
+            candidate_close: decimal("2000"),
+            inserted: 6,
+        }
+    );
+    assert_eq!((btc.gap_days_filled, btc.gap_days_remaining), (None, None));
+    let stored = stored_closes(&store, "BTC").await;
+    assert_eq!(stored.len(), 7);
+    assert_eq!(stored.last(), Some(&(hour(15, 5), decimal("101"))));
+    assert!(stored
+        .iter()
+        .all(|(hour_start, _)| *hour_start < hour(15, 6)));
+
+    let eth = refresh_of(&report.assets, "ETH");
+    assert_eq!(
+        eth.outcome,
+        RefreshOutcome::Stored {
+            source: "binance".to_string(),
+            requested: tail_of_june_15(),
+            inserted: 10,
+        }
+    );
+    assert_eq!(
+        (eth.gap_days_filled, eth.gap_days_remaining),
+        (Some(0), Some(0))
+    );
+    assert_eq!(stored_closes(&store, "ETH").await.len(), 11);
+}
+
+#[tokio::test]
+async fn a_jump_that_is_gone_on_the_second_attempt_is_stored_as_usual() {
+    let store = InMemoryPriceStore::default();
+    seed_hours(&store, "BTC", hour(14, 23), 1, "100").await;
+    let source = FakeSource::new(
+        "binance",
+        &[(
+            "BTC",
+            Behavior::Attempts(vec![
+                jump_at(hour(15, 6), "101", "2000"),
+                Behavior::Hourly(decimal("102")),
+            ]),
+        )],
+    );
+    let sleeper = RecordingSleeper::default();
+
+    let report = refresh_prices(&store, &source, &clock(), &sleeper, &[], &no_coin_ids())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        source.calls(),
+        vec![
+            btc_call(tail_of_june_15()),
+            btc_call(hours_between(hour(15, 6), hour(15, 10)))
+        ]
+    );
+    assert_eq!(sleeper.naps(), vec![PRICE_JUMP_RETRY_DELAY]);
+    let btc = refresh_of(&report.assets, "BTC");
+    assert_eq!(
+        btc.outcome,
+        RefreshOutcome::Stored {
+            source: "binance".to_string(),
+            requested: tail_of_june_15(),
+            inserted: 10,
+        }
+    );
+    assert_eq!(
+        (btc.gap_days_filled, btc.gap_days_remaining),
+        (Some(0), Some(0))
+    );
+    let stored = stored_closes(&store, "BTC").await;
+    assert_eq!(stored.len(), 11);
+    assert!(stored.contains(&(hour(15, 5), decimal("101"))));
+    assert_eq!(stored.last(), Some(&(hour(15, 9), decimal("102"))));
+}
+
+#[tokio::test]
+async fn a_new_asset_has_no_anchor_so_its_first_close_is_unchecked() {
+    let store = InMemoryPriceStore::default();
+    seed_hours(&store, "ETH", hour(15, 0), 1, "3000").await;
+    let close = |hour_start, text: &str| HourlyClose {
+        hour_start,
+        close: decimal(text),
+    };
+    let source = FakeSource::new(
+        "binance",
+        &[
+            ("BTC", Behavior::Fixed(vec![close(hour(15, 9), "60000")])),
+            (
+                "AAA",
+                Behavior::Fixed(vec![
+                    close(hour(15, 8), "0.001"),
+                    close(hour(15, 9), "0.0011"),
+                ]),
+            ),
+        ],
+    );
+    let sleeper = RecordingSleeper::default();
+
+    let report = refresh_prices(
+        &store,
+        &source,
+        &clock(),
+        &sleeper,
+        &assets(&["AAA"]),
+        &no_coin_ids(),
+    )
+    .await
+    .unwrap();
+
+    for (asset, inserted) in [("AAA", 2), ("BTC", 1)] {
+        assert!(
+            matches!(
+                outcome_of(&report.assets, asset),
+                RefreshOutcome::Stored { inserted: stored, .. } if *stored == inserted
+            ),
+            "{asset}: {:?}",
+            outcome_of(&report.assets, asset)
+        );
+    }
+    assert!(sleeper.naps().is_empty());
+}
+
+#[tokio::test]
+async fn a_jump_inside_a_gap_run_stores_up_to_it_and_leaves_the_rest_remaining() {
+    let cases = [
+        (
+            jump_at(day_start(june(6)) + Duration::hours(12), "3", "50"),
+            36,
+            (Some(1), Some(1)),
+        ),
+        (Behavior::Hourly(decimal("31")), 0, (Some(0), Some(2))),
+        (
+            jump_at(day_start(june(6)) + Duration::hours(12), "3", "0.2"),
+            36,
+            (Some(1), Some(1)),
+        ),
+        (Behavior::Hourly(decimal("0.2")), 0, (Some(0), Some(2))),
+    ];
+    for (gap_behavior, stored_hours, gap_counts) in cases {
+        let store = InMemoryPriceStore::default();
+        seed_june_except(&store, 1, &[5, 6]).await;
+        let source = FakeSource::new(
+            "binance",
+            &[(
+                "BTC",
+                Behavior::Split {
+                    cutoff: hour(15, 0),
+                    before: Box::new(gap_behavior),
+                    after: Box::new(Behavior::Hourly(decimal("2"))),
+                },
+            )],
+        );
+        let sleeper = RecordingSleeper::default();
+
+        let report = refresh_prices(&store, &source, &clock(), &sleeper, &[], &no_coin_ids())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            source.calls(),
+            vec![
+                btc_call(tail_of_june_15()),
+                btc_call(whole_days(june(5), june(7)))
+            ]
+        );
+        assert!(sleeper.naps().is_empty());
+        let btc = refresh_of(&report.assets, "BTC");
+        assert_eq!(
+            btc.outcome,
+            RefreshOutcome::Stored {
+                source: "binance".to_string(),
+                requested: tail_of_june_15(),
+                inserted: 10,
+            }
+        );
+        assert_eq!((btc.gap_days_filled, btc.gap_days_remaining), gap_counts);
+        assert_eq!(
+            store
+                .price_series("BTC", PriceInterval::OneHour, whole_days(june(5), june(7)))
+                .await
+                .unwrap()
+                .len(),
+            stored_hours
+        );
+    }
+}
+
+#[tokio::test]
+async fn accepting_the_previewed_close_stores_it_and_later_refreshes_are_quiet() {
+    let store = InMemoryPriceStore::default();
+    seed_hours(&store, "BTC", hour(14, 23), 1, "100").await;
+    let source = FakeSource::new(
+        "binance",
+        &[(
+            "BTC",
+            jump_at(hour(15, 6), "101", "2000.0000000000000000004"),
+        )],
+    );
+    let sleeper = RecordingSleeper::default();
+    let report = refresh_prices(&store, &source, &clock(), &sleeper, &[], &no_coin_ids())
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            outcome_of(&report.assets, "BTC"),
+            RefreshOutcome::JumpNeedsConfirmation { hour: jump_hour, .. } if *jump_hour == hour(15, 6)
+        ),
+        "{report:?}"
+    );
+
+    let after_jump = hours_between(hour(15, 6), hour(15, 10));
+    let PriceLookup::Found(previewed) = preview_source_closes(&source, "BTC", None, after_jump)
+        .await
+        .unwrap()
+    else {
+        panic!("pratinjau seharusnya berisi harga");
+    };
+    assert_eq!(
+        previewed.closes[0],
+        HourlyClose {
+            hour_start: hour(15, 6),
+            close: decimal("2000"),
+        }
+    );
+    assert_eq!(stored_closes(&store, "BTC").await.len(), 7);
+
+    let accepted = accept_price_jump(
+        &store,
+        &source,
+        &clock(),
+        "BTC",
+        None,
+        hour(15, 6),
+        previewed.closes[0].close,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        accepted,
+        RefreshOutcome::Stored {
+            source: "binance".to_string(),
+            requested: after_jump,
+            inserted: 4,
+        }
+    );
+    assert_eq!(
+        store.latest_close("BTC").await.unwrap(),
+        Some(HourlyClose {
+            hour_start: hour(15, 9),
+            close: decimal("2000"),
+        })
+    );
+
+    let later = FixedClock(hour(15, 13) + Duration::minutes(5));
+    let report = refresh_prices(&store, &source, &later, &sleeper, &[], &no_coin_ids())
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome_of(&report.assets, "BTC"),
+        &RefreshOutcome::Stored {
+            source: "binance".to_string(),
+            requested: hours_between(hour(15, 10), hour(15, 13)),
+            inserted: 3,
+        }
+    );
+    assert_eq!(sleeper.naps().len(), 2);
+}
+
+#[tokio::test]
+async fn a_close_that_changed_since_the_preview_is_refused_and_nothing_is_stored() {
+    let close = |hour_start, text: &str| HourlyClose {
+        hour_start,
+        close: decimal(text),
+    };
+    let cases = [
+        (jump_at(hour(15, 6), "101", "2000"), "1999"),
+        (
+            jump_at(hour(15, 6), "101", "2000"),
+            "2000.000000000000000001",
+        ),
+        (Behavior::Fixed(vec![close(hour(15, 7), "2000")]), "2000"),
+        (Behavior::Fixed(Vec::new()), "2000"),
+    ];
+    for (behavior, expected) in cases {
+        let store = store_with_pending_btc_jump().await;
+        let source = FakeSource::new("binance", &[("BTC", behavior)]);
+
+        let result = accept_price_jump(
+            &store,
+            &source,
+            &clock(),
+            "BTC",
+            None,
+            hour(15, 6),
+            decimal(expected),
+        )
+        .await;
+
+        assert!(
+            matches!(&result, Err(AppError::InvalidQuery(message)) if message.contains("pratinjau")),
+            "{expected}: {result:?}"
+        );
+        assert_eq!(source.calls().len(), 1, "{expected}");
+        assert_eq!(stored_closes(&store, "BTC").await.len(), 7, "{expected}");
+    }
+}
+
+#[tokio::test]
+async fn accept_rejects_unaligned_already_stored_and_unfinished_hours() {
+    let store = store_with_pending_btc_jump().await;
+    let source = FakeSource::new("binance", &[("BTC", jump_at(hour(15, 6), "101", "2000"))]);
+    let bad_hours = [
+        hour(15, 6) + Duration::minutes(30),
+        hour(15, 6) + Duration::nanoseconds(1),
+        hour(15, 5),
+        hour(15, 0),
+        hour(15, 7),
+        hour(15, 10),
+        hour(15, 11),
+        hour(16, 0),
+    ];
+    for bad_hour in bad_hours {
+        let result = accept_price_jump(
+            &store,
+            &source,
+            &clock(),
+            "BTC",
+            None,
+            bad_hour,
+            decimal("2000"),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(AppError::InvalidQuery(_))),
+            "{bad_hour}: {result:?}"
+        );
+    }
+    for (asset, coin_id) in [
+        ("btc", None),
+        ("", None),
+        ("BTC/../X", None),
+        ("BTC", Some("Bit/Coin")),
+    ] {
+        let result = accept_price_jump(
+            &store,
+            &source,
+            &clock(),
+            asset,
+            coin_id,
+            hour(15, 6),
+            decimal("2000"),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(AppError::InvalidQuery(_))),
+            "{asset:?}: {result:?}"
+        );
+    }
+    assert!(source.calls().is_empty());
+    assert_eq!(stored_closes(&store, "BTC").await.len(), 7);
+}
+
+#[tokio::test]
+async fn accept_skips_the_jump_check_only_for_the_accepted_close() {
+    let store = store_with_pending_btc_jump().await;
+    let close = |hour_start, text: &str| HourlyClose {
+        hour_start,
+        close: decimal(text),
+    };
+    let source = FakeSource::new(
+        "binance",
+        &[(
+            "BTC",
+            Behavior::Fixed(vec![
+                close(hour(15, 6), "2000"),
+                close(hour(15, 7), "2010"),
+                close(hour(15, 8), "30"),
+                close(hour(15, 9), "31"),
+            ]),
+        )],
+    );
+
+    let outcome = accept_price_jump(
+        &store,
+        &source,
+        &clock(),
+        "BTC",
+        None,
+        hour(15, 6),
+        decimal("2000"),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        outcome,
+        RefreshOutcome::JumpNeedsConfirmation {
+            hour: hour(15, 8),
+            previous_close: decimal("2010"),
+            candidate_close: decimal("30"),
+            inserted: 2,
+        }
+    );
+    assert_eq!(source.calls().len(), 1);
+    assert_eq!(
+        store.latest_close("BTC").await.unwrap(),
+        Some(close(hour(15, 7), "2010"))
+    );
+}
+
+#[tokio::test]
+async fn accept_reports_unlisted_assets_and_missing_coin_ids_as_outcomes() {
+    let cases = [
+        (Behavior::NotListed, RefreshOutcome::NotListed),
+        (
+            Behavior::NeedsCoinId(vec![candidate("delta")]),
+            RefreshOutcome::NeedsCoinId {
+                candidates: vec![candidate("delta")],
+            },
+        ),
+    ];
+    for (behavior, expected) in cases {
+        let store = InMemoryPriceStore::default();
+        let source = FakeSource::new("coingecko", &[("AAA", behavior)]);
+
+        let outcome = accept_price_jump(
+            &store,
+            &source,
+            &clock(),
+            "AAA",
+            Some("alpha-token"),
+            hour(15, 6),
+            decimal("2"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome, expected);
+        assert_eq!(
+            source.coin_ids().get("AAA"),
+            Some(&Some("alpha-token".to_string()))
+        );
+        assert_eq!(store.last_stored_hour("AAA").await.unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn preview_is_capped_at_thirty_days_and_validates_its_input() {
+    let source = FakeSource::new(
+        "coingecko",
+        &[("AAA", Behavior::Hourly(decimal("0.0000000000000000125")))],
+    );
+    let end = hour(15, 10);
+    let thirty_days = hours_between(end - Duration::days(MAX_PREVIEW_DAYS), end);
+
+    let PriceLookup::Found(previewed) =
+        preview_source_closes(&source, "AAA", Some("alpha-token"), thirty_days)
+            .await
+            .unwrap()
+    else {
+        panic!("pratinjau seharusnya berisi harga");
+    };
+
+    assert_eq!(previewed.source, "coingecko");
+    assert_eq!(previewed.closes.len(), 30 * 24);
+    assert!(previewed
+        .closes
+        .iter()
+        .all(|close| close.close == decimal("0.000000000000000012")));
+    let too_long = [
+        hours_between(end - Duration::days(MAX_PREVIEW_DAYS + 1), end),
+        hours_between(
+            end - Duration::days(MAX_PREVIEW_DAYS) - Duration::hours(1),
+            end,
+        ),
+    ];
+    for range in too_long {
+        assert!(matches!(
+            preview_source_closes(&source, "AAA", None, range).await,
+            Err(AppError::InvalidQuery(_))
+        ));
+    }
+    for (asset, coin_id) in [
+        ("aaa", None),
+        ("AAA/../X", None),
+        ("", None),
+        ("AAA", Some("Alpha/Token")),
+        ("AAA", Some("")),
+    ] {
+        assert!(
+            matches!(
+                preview_source_closes(&source, asset, coin_id, thirty_days).await,
+                Err(AppError::InvalidQuery(_))
+            ),
+            "{asset:?} {coin_id:?}"
+        );
+    }
+    assert_eq!(source.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn accept_is_bounded_by_the_backfill_window_and_the_stored_prefix() {
+    let end = hour(15, 10);
+    let window_start = end - Duration::days(BACKFILL_DAYS);
+    let source = FakeSource::new("binance", &[("BTC", Behavior::Hourly(decimal("2")))]);
+    let accept = |store, at| {
+        let source = &source;
+        async move { accept_price_jump(store, source, &clock(), "BTC", None, at, decimal("2")).await }
+    };
+
+    let empty = InMemoryPriceStore::default();
+    for too_early in [
+        window_start - Duration::hours(1),
+        Utc.with_ymd_and_hms(1970, 1, 1, 0, 0, 0).single().unwrap(),
+    ] {
+        let result = accept(&empty, too_early).await;
+        assert!(
+            matches!(result, Err(AppError::InvalidQuery(_))),
+            "{too_early}: {result:?}"
+        );
+    }
+    assert!(source.calls().is_empty());
+    assert_eq!(
+        accept(&empty, window_start).await.unwrap(),
+        RefreshOutcome::Stored {
+            source: "binance".to_string(),
+            requested: hours_between(window_start, end),
+            inserted: u64::try_from(BACKFILL_DAYS * 24).unwrap(),
+        }
+    );
+
+    let prefixed = InMemoryPriceStore::default();
+    seed_hours(&prefixed, "BTC", hour(15, 2), 1, "2").await;
+    let skipping = accept(&prefixed, hour(15, 4)).await;
+    assert!(
+        matches!(skipping, Err(AppError::InvalidQuery(_))),
+        "{skipping:?}"
+    );
+    assert_eq!(source.calls().len(), 1);
+    assert_eq!(
+        accept(&prefixed, hour(15, 3)).await.unwrap(),
+        RefreshOutcome::Stored {
+            source: "binance".to_string(),
+            requested: hours_between(hour(15, 3), end),
+            inserted: 7,
+        }
+    );
+
+    let long_absent = InMemoryPriceStore::default();
+    seed_hours(
+        &long_absent,
+        "BTC",
+        window_start - Duration::days(10),
+        1,
+        "2",
+    )
+    .await;
+    let after_old_close = accept(
+        &long_absent,
+        window_start - Duration::days(10) + Duration::hours(1),
+    )
+    .await;
+    assert!(
+        matches!(after_old_close, Err(AppError::InvalidQuery(_))),
+        "{after_old_close:?}"
+    );
+    assert!(matches!(
+        accept(&long_absent, window_start).await,
+        Ok(RefreshOutcome::Stored { .. })
+    ));
+    assert_eq!(source.calls().len(), 3);
+}
+
+#[tokio::test]
+async fn a_retry_that_fails_keeps_the_closes_stored_before_the_jump() {
+    let cases = [
+        (Behavior::NotListed, None),
+        (
+            Behavior::Fail(PriceFailureKind::RateLimited),
+            Some(PriceFailureKind::RateLimited),
+        ),
+    ];
+    for (retry_behavior, failed_kind) in cases {
+        let store = InMemoryPriceStore::default();
+        seed_hours(&store, "BTC", hour(14, 23), 1, "100").await;
+        let source = FakeSource::new(
+            "binance",
+            &[(
+                "BTC",
+                Behavior::Attempts(vec![jump_at(hour(15, 6), "101", "2000"), retry_behavior]),
+            )],
+        );
+        let sleeper = RecordingSleeper::default();
+
+        let report = refresh_prices(&store, &source, &clock(), &sleeper, &[], &no_coin_ids())
+            .await
+            .unwrap();
+
+        let btc = refresh_of(&report.assets, "BTC");
+        match failed_kind {
+            None => assert_eq!(btc.outcome, RefreshOutcome::NotListed),
+            Some(expected) => assert!(
+                matches!(
+                    btc.outcome,
+                    RefreshOutcome::Failed { kind, retryable: true, .. } if kind == expected
+                ),
+                "{:?}",
+                btc.outcome
+            ),
+        }
+        assert_eq!((btc.gap_days_filled, btc.gap_days_remaining), (None, None));
+        assert_eq!(source.calls().len(), 2);
+        assert_eq!(sleeper.naps(), vec![PRICE_JUMP_RETRY_DELAY]);
+        let stored = stored_closes(&store, "BTC").await;
+        assert_eq!(stored.len(), 7);
+        assert_eq!(stored.last(), Some(&(hour(15, 5), decimal("101"))));
+    }
+}
+
+#[tokio::test]
+async fn accept_reports_a_later_downward_jump() {
+    let store = store_with_pending_btc_jump().await;
+    let close = |hour_start, text: &str| HourlyClose {
+        hour_start,
+        close: decimal(text),
+    };
+    let source = FakeSource::new(
+        "binance",
+        &[(
+            "BTC",
+            Behavior::Fixed(vec![close(hour(15, 6), "2000"), close(hour(15, 7), "100")]),
+        )],
+    );
+
+    let outcome = accept_price_jump(
+        &store,
+        &source,
+        &clock(),
+        "BTC",
+        None,
+        hour(15, 6),
+        decimal("2000"),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        outcome,
+        RefreshOutcome::JumpNeedsConfirmation {
+            hour: hour(15, 7),
+            previous_close: decimal("2000"),
+            candidate_close: decimal("100"),
+            inserted: 1,
+        }
+    );
+    assert_eq!(
+        store.latest_close("BTC").await.unwrap(),
+        Some(close(hour(15, 6), "2000"))
     );
 }
