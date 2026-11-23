@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ledger_core::{Event, EventType, LedgerError};
@@ -22,8 +23,9 @@ pub use market::{
     PricePoint, PriceSource, PriceStore, Settings, SettingsStore, SourcedCloses, BACKFILL_DAYS,
     DAILY_CLOSE_HOUR, DEFAULT_BENCHMARK_ASSET, MAX_ASSET_SYMBOL_BYTES, MAX_BACKUP_INTERVAL_HOURS,
     MAX_BACKUP_TARGET_BYTES, MAX_COIN_CANDIDATES, MAX_COIN_ID_BYTES, MAX_COIN_ID_ENTRIES,
-    MAX_CONCURRENT_PRICE_FETCHES, MAX_GAP_RANGES_PER_REFRESH, MAX_SOURCE_NAME_BYTES,
-    MAX_TARGET_ALLOCATION_ENTRIES, MAX_UNTRUSTED_TEXT_CHARS, PRICE_CEILING, PRICE_DECIMAL_PLACES,
+    MAX_CONCURRENT_PRICE_FETCHES, MAX_GAP_RANGES_PER_REFRESH, MAX_PREVIEW_DAYS,
+    MAX_PRICE_JUMP_RATIO, MAX_SOURCE_NAME_BYTES, MAX_TARGET_ALLOCATION_ENTRIES,
+    MAX_UNTRUSTED_TEXT_CHARS, PRICE_CEILING, PRICE_DECIMAL_PLACES, PRICE_JUMP_RETRY_DELAY,
     SETTINGS_RATE_DECIMAL_PLACES, STALE_AFTER_HOURS, USD_CASH_ASSET,
 };
 pub use query::{
@@ -35,15 +37,15 @@ pub use risk::{
     AnalyticsReturns, BenchmarkMetrics, DailyCloses, DailyReturn, EquityPoint, ForwardRisk,
     HistoricalRisk, PerformanceMetrics, RiskReport, RiskWindow, Undefined, WeightedAsset,
 };
-pub use system::{OsSaltSource, SystemClock};
+pub use system::{OsSaltSource, SystemClock, SystemSleeper};
 pub use use_cases::{
     current_state, event_detail, health, ledger_summary, list_events, preview_event,
     preview_reversal, record_event, reverse_event, verify_history, verify_stored_events,
 };
 pub use valuation::{
-    allocation_drift, coin_id_candidates, load_settings, price_series, refresh_prices,
-    update_settings, valuation, AllocationDrift, AssetRefresh, HoldingValuation,
-    PriceRefreshReport, RefreshOutcome, Valuation,
+    accept_price_jump, allocation_drift, coin_id_candidates, load_settings, preview_source_closes,
+    price_series, refresh_prices, update_settings, valuation, AllocationDrift, AssetRefresh,
+    HoldingValuation, PriceRefreshReport, RefreshOutcome, Valuation,
 };
 
 pub const MANUAL_SOURCE: &str = "manual";
@@ -126,6 +128,10 @@ pub enum AppError {
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> DateTime<Utc>;
+}
+
+pub trait Sleeper: Send + Sync {
+    fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send;
 }
 
 pub trait SaltSource: Send + Sync {
