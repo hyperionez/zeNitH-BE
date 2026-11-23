@@ -2,14 +2,17 @@ use std::str::FromStr;
 
 use chrono::{DateTime, Duration, Utc};
 use ledger_app::{
-    clip_untrusted, AppError, HourRange, HourlyClose, PriceSource, SourcedCloses, USD_CASH_ASSET,
+    clip_untrusted, AppError, HourRange, HourlyClose, PriceLookup, PriceSource, SourcedCloses,
+    USD_CASH_ASSET,
 };
 use reqwest::header::HeaderMap;
 use reqwest::StatusCode;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
-use crate::http::{json_error, validate_asset, HttpLimits, PoliteClient, PriceFetchError};
+use crate::http::{
+    json_error, price_source_error, validate_asset, HttpLimits, PoliteClient, PriceFetchError,
+};
 
 pub const BINANCE_SOURCE: &str = "binance";
 pub const BINANCE_PUBLIC_URL: &str = "https://api.binance.com";
@@ -170,16 +173,19 @@ impl PriceSource for BinanceClient {
     async fn hourly_closes(
         &self,
         asset: &str,
+        _coin_id: Option<&str>,
         range: HourRange,
-    ) -> Result<Option<SourcedCloses>, AppError> {
+    ) -> Result<PriceLookup, AppError> {
         self.fetch_hourly_closes(asset, range)
             .await
             .map(|closes| {
-                closes.map(|closes| SourcedCloses {
-                    source: BINANCE_SOURCE.to_string(),
-                    closes,
+                closes.map_or(PriceLookup::NotListed, |closes| {
+                    PriceLookup::Found(SourcedCloses {
+                        source: BINANCE_SOURCE.to_string(),
+                        closes,
+                    })
                 })
             })
-            .map_err(|error| AppError::PriceSource(format!("{BINANCE_SOURCE}: {error}")))
+            .map_err(|error| price_source_error(BINANCE_SOURCE, &error))
     }
 }
