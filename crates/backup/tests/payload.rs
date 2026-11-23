@@ -146,6 +146,10 @@ async fn settings_with_targets() -> InMemorySettingsStore {
             ]),
             backup_target: Some("D:/sinkron/backup".to_string()),
             backup_interval_hours: Some(24),
+            coin_ids: BTreeMap::from([
+                ("AAA".to_string(), "alpha-token".to_string()),
+                ("BTC".to_string(), "bitcoin".to_string()),
+            ]),
         })
         .await
         .unwrap_or_else(|error| panic!("{error}"));
@@ -303,6 +307,11 @@ async fn summary_fields_must_match_the_verified_chain() {
         Box::new(|payload| payload["settings"]["benchmark_asset"] = "USDT".into()),
         Box::new(|payload| payload["settings"]["target_allocation"]["SOL"] = "0.9".into()),
         Box::new(|payload| payload["settings"]["risk_free_rate"] = "1.5".into()),
+        Box::new(|payload| payload["settings"]["coin_ids"]["AAA"] = "../coins/list".into()),
+        Box::new(|payload| payload["settings"]["coin_ids"]["USDT"] = "tether".into()),
+        Box::new(|payload| payload["settings"]["coin_ids"] = Value::Array(Vec::new())),
+        Box::new(|payload| payload["settings"]["coin_ids"]["AAA"] = 7.into()),
+        Box::new(|payload| payload["settings"]["coin_id_map"] = Value::Object(Default::default())),
         Box::new(|payload| payload["unexpected"] = true.into()),
         Box::new(|payload| payload["events"][0]["extra"] = 1.into()),
         Box::new(|payload| {
@@ -429,6 +438,7 @@ async fn settings_without_optional_values_round_trip() {
         target_allocation: BTreeMap::new(),
         backup_target: None,
         backup_interval_hours: None,
+        coin_ids: BTreeMap::new(),
     };
     settings_store.save_settings(&sparse).await.unwrap();
     let bytes = create_backup(
@@ -454,10 +464,43 @@ async fn debug_output_never_shows_notes_amounts_or_settings() {
         format!("{:?}", payload.settings),
     ];
     for text in &rendered {
-        for secret in [SECRET_NOTE, "1000", "0.0425", "0.5", "sinkron", "ETH"] {
+        for secret in [
+            SECRET_NOTE,
+            "1000",
+            "0.0425",
+            "0.5",
+            "sinkron",
+            "ETH",
+            "AAA",
+            "alpha-token",
+            "bitcoin",
+        ] {
             assert!(!text.contains(secret), "{secret} bocor: {text}");
         }
     }
     assert!(rendered[0].contains("event_count: 5"), "{}", rendered[0]);
     assert!(rendered[0].contains("head_seq: Some(5)"), "{}", rendered[0]);
+    assert!(rendered[2].contains("coin_id_count: 2"), "{}", rendered[2]);
+}
+
+#[tokio::test]
+async fn payloads_written_before_coin_ids_existed_still_open() {
+    let mut legacy = plaintext_json(&sealed_seeded_backup().await);
+    assert_eq!(
+        legacy["settings"]["coin_ids"]["AAA"],
+        Value::from("alpha-token")
+    );
+    legacy["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("coin_ids");
+
+    let payload = open_backup(&reseal(&legacy), &passphrase()).unwrap();
+
+    let expected = Settings {
+        coin_ids: BTreeMap::new(),
+        ..settings_with_targets().await.load_settings().await.unwrap()
+    };
+    assert_eq!(payload.settings(), expected);
+    assert_eq!(payload.event_count, 5);
 }
