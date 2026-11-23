@@ -7,13 +7,16 @@ use rust_decimal::{Decimal, RoundingStrategy};
 
 use crate::market::{
     clip_untrusted, day_start, hour_floor, is_hour_aligned, validate_asset_symbol,
-    validate_source_name, CoinCandidate, CoinDirectory, HourRange, HourlyClose, PriceFailureKind,
-    PriceInterval, PriceLookup, PricePoint, PriceSource, PriceStore, Settings, SettingsStore,
-    SourcedCloses, BACKFILL_DAYS, DAILY_CLOSE_HOUR, DEFAULT_BENCHMARK_ASSET,
-    MAX_CONCURRENT_PRICE_FETCHES, MAX_GAP_RANGES_PER_REFRESH, PRICE_CEILING, PRICE_DECIMAL_PLACES,
+    validate_coin_id, validate_source_name, CoinCandidate, CoinDirectory, HourRange, HourlyClose,
+    PriceFailureKind, PriceInterval, PriceLookup, PricePoint, PriceSource, PriceStore, Settings,
+    SettingsStore, SourcedCloses, BACKFILL_DAYS, DAILY_CLOSE_HOUR, DEFAULT_BENCHMARK_ASSET,
+    MAX_CONCURRENT_PRICE_FETCHES, MAX_GAP_RANGES_PER_REFRESH, MAX_PREVIEW_DAYS,
+    MAX_PRICE_JUMP_RATIO, PRICE_CEILING, PRICE_DECIMAL_PLACES, PRICE_JUMP_RETRY_DELAY,
     STALE_AFTER_HOURS, USD_CASH_ASSET,
 };
-use crate::{AppError, Clock, LedgerStore, StoredEvent};
+use crate::{AppError, Clock, LedgerStore, Sleeper, StoredEvent};
+
+const PRICE_JUMP_RETRIES: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefreshOutcome {
@@ -26,6 +29,12 @@ pub enum RefreshOutcome {
     NotListed,
     NeedsCoinId {
         candidates: Vec<CoinCandidate>,
+    },
+    JumpNeedsConfirmation {
+        hour: DateTime<Utc>,
+        previous_close: Decimal,
+        candidate_close: Decimal,
+        inserted: u64,
     },
     Failed {
         kind: PriceFailureKind,
@@ -49,6 +58,24 @@ impl RefreshOutcome {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PriceJump {
+    hour: DateTime<Utc>,
+    previous_close: Decimal,
+    candidate_close: Decimal,
+}
+
+impl PriceJump {
+    fn needs_confirmation(self, inserted: u64) -> RefreshOutcome {
+        RefreshOutcome::JumpNeedsConfirmation {
+            hour: self.hour,
+            previous_close: self.previous_close,
+            candidate_close: self.candidate_close,
+            inserted,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetRefresh {
     pub asset: String,
@@ -67,6 +94,7 @@ pub async fn refresh_prices(
     store: &impl PriceStore,
     source: &impl PriceSource,
     clock: &impl Clock,
+    sleeper: &impl Sleeper,
     assets: &[String],
     coin_ids: &BTreeMap<String, String>,
 ) -> Result<PriceRefreshReport, AppError> {
@@ -80,7 +108,7 @@ pub async fn refresh_prices(
     let mut refreshed: Vec<AssetRefresh> = stream::iter(wanted)
         .map(|asset| async move {
             let coin_id = coin_ids.get(&asset).map(String::as_str);
-            let outcome = refresh_asset(store, source, &asset, coin_id, complete_through)
+            let outcome = refresh_asset(store, source, sleeper, &asset, coin_id, complete_through)
                 .await
                 .unwrap_or_else(|error| RefreshOutcome::failed(&error));
             let (gap_days_filled, gap_days_remaining) = match outcome {
@@ -112,34 +140,51 @@ pub async fn refresh_prices(
 async fn refresh_asset(
     store: &impl PriceStore,
     source: &impl PriceSource,
+    sleeper: &impl Sleeper,
     asset: &str,
     coin_id: Option<&str>,
     complete_through: DateTime<Utc>,
 ) -> Result<RefreshOutcome, AppError> {
     validate_asset_symbol(asset)?;
     let backfill_start = complete_through - Duration::days(BACKFILL_DAYS);
-    let resume_start = store
-        .last_stored_hour(asset)
-        .await?
-        .map_or(backfill_start, |last_hour| last_hour + Duration::hours(1));
+    let latest = store.latest_close(asset).await?;
+    let resume_start = latest.map_or(backfill_start, |close| {
+        close.hour_start + Duration::hours(1)
+    });
     let start = resume_start.max(backfill_start);
     if start >= complete_through {
         return Ok(RefreshOutcome::UpToDate);
     }
     let requested = HourRange::new(start, complete_through)?;
-    let sourced = match source.hourly_closes(asset, coin_id, requested).await? {
-        PriceLookup::Found(sourced) => sourced,
-        PriceLookup::NotListed => return Ok(RefreshOutcome::NotListed),
-        PriceLookup::NeedsCoinId(candidates) => {
-            return Ok(RefreshOutcome::NeedsCoinId { candidates })
+    let mut range = requested;
+    let mut anchor = latest.map(|close| close.close);
+    let mut inserted = 0;
+    let mut retries_left = PRICE_JUMP_RETRIES;
+    loop {
+        let sourced = match source.hourly_closes(asset, coin_id, range).await? {
+            PriceLookup::Found(sourced) => sourced,
+            PriceLookup::NotListed => return Ok(RefreshOutcome::NotListed),
+            PriceLookup::NeedsCoinId(candidates) => {
+                return Ok(RefreshOutcome::NeedsCoinId { candidates })
+            }
+        };
+        let (stored, jump) = store_sourced(store, asset, &sourced, range, anchor).await?;
+        inserted += stored;
+        let Some(jump) = jump else {
+            return Ok(RefreshOutcome::Stored {
+                source: sourced.source,
+                requested,
+                inserted,
+            });
+        };
+        if retries_left == 0 {
+            return Ok(jump.needs_confirmation(inserted));
         }
-    };
-    let inserted = store_sourced(store, asset, &sourced, requested).await?;
-    Ok(RefreshOutcome::Stored {
-        source: sourced.source,
-        requested,
-        inserted,
-    })
+        retries_left -= 1;
+        sleeper.sleep(PRICE_JUMP_RETRY_DELAY).await;
+        range = HourRange::new(jump.hour, complete_through)?;
+        anchor = Some(jump.previous_close);
+    }
 }
 
 async fn store_sourced(
@@ -147,10 +192,124 @@ async fn store_sourced(
     asset: &str,
     sourced: &SourcedCloses,
     requested: HourRange,
-) -> Result<u64, AppError> {
+    anchor: Option<Decimal>,
+) -> Result<(u64, Option<PriceJump>), AppError> {
     validate_source_name(&sourced.source)?;
     let closes = admit_closes(&sourced.closes, requested)?;
-    store.insert_closes(asset, &sourced.source, &closes).await
+    let jump = first_jump(anchor, &closes);
+    let kept = jump.map_or(closes.len(), |(index, _)| index);
+    let inserted = store
+        .insert_closes(asset, &sourced.source, &closes[..kept])
+        .await?;
+    Ok((inserted, jump.map(|(_, jump)| jump)))
+}
+
+fn first_jump(anchor: Option<Decimal>, closes: &[HourlyClose]) -> Option<(usize, PriceJump)> {
+    let previous_closes =
+        std::iter::once(anchor).chain(closes.iter().map(|close| Some(close.close)));
+    closes
+        .iter()
+        .zip(previous_closes)
+        .enumerate()
+        .find_map(|(index, (candidate, previous))| {
+            let previous_close = previous?;
+            is_price_jump(previous_close, candidate.close).then_some((
+                index,
+                PriceJump {
+                    hour: candidate.hour_start,
+                    previous_close,
+                    candidate_close: candidate.close,
+                },
+            ))
+        })
+}
+
+fn is_price_jump(previous: Decimal, candidate: Decimal) -> bool {
+    let above = previous
+        .checked_mul(MAX_PRICE_JUMP_RATIO)
+        .is_some_and(|ceiling| candidate > ceiling);
+    let below = candidate
+        .checked_mul(MAX_PRICE_JUMP_RATIO)
+        .is_some_and(|scaled| scaled < previous);
+    above || below
+}
+
+pub async fn preview_source_closes(
+    source: &impl PriceSource,
+    asset: &str,
+    coin_id: Option<&str>,
+    range: HourRange,
+) -> Result<PriceLookup, AppError> {
+    validate_asset_symbol(asset)?;
+    coin_id.map(validate_coin_id).transpose()?;
+    if range.hour_count() > MAX_PREVIEW_DAYS * 24 {
+        return Err(AppError::InvalidQuery(format!(
+            "pratinjau harga maksimal {MAX_PREVIEW_DAYS} hari"
+        )));
+    }
+    Ok(match source.hourly_closes(asset, coin_id, range).await? {
+        PriceLookup::Found(sourced) => {
+            validate_source_name(&sourced.source)?;
+            let closes = admit_closes(&sourced.closes, range)?;
+            PriceLookup::Found(SourcedCloses {
+                source: sourced.source,
+                closes,
+            })
+        }
+        other => other,
+    })
+}
+
+pub async fn accept_price_jump(
+    store: &impl PriceStore,
+    source: &impl PriceSource,
+    clock: &impl Clock,
+    asset: &str,
+    coin_id: Option<&str>,
+    hour: DateTime<Utc>,
+    expected_close: Decimal,
+) -> Result<RefreshOutcome, AppError> {
+    validate_asset_symbol(asset)?;
+    coin_id.map(validate_coin_id).transpose()?;
+    let complete_through = hour_floor(clock.now());
+    let backfill_start = complete_through - Duration::days(BACKFILL_DAYS);
+    let follows_stored = store
+        .latest_close(asset)
+        .await?
+        .is_none_or(|latest| hour == (latest.hour_start + Duration::hours(1)).max(backfill_start));
+    let in_window = backfill_start <= hour && hour < complete_through;
+    if !is_hour_aligned(hour) || !follows_stored || !in_window {
+        return Err(AppError::InvalidQuery(format!(
+            "jam lonjakan harga harus tepat jam, tepat sesudah harga tersimpan terakhir, \
+             dalam {BACKFILL_DAYS} hari terakhir, dan sudah lewat"
+        )));
+    }
+    let requested = HourRange::new(hour, complete_through)?;
+    let sourced = match source.hourly_closes(asset, coin_id, requested).await? {
+        PriceLookup::Found(sourced) => sourced,
+        PriceLookup::NotListed => return Ok(RefreshOutcome::NotListed),
+        PriceLookup::NeedsCoinId(candidates) => {
+            return Ok(RefreshOutcome::NeedsCoinId { candidates })
+        }
+    };
+    let accepted = HourlyClose {
+        hour_start: hour,
+        close: expected_close,
+    };
+    if admit_closes(&sourced.closes, requested)?.first() != Some(&accepted) {
+        return Err(AppError::InvalidQuery(
+            "harga berubah sejak pratinjau".to_string(),
+        ));
+    }
+    let (inserted, jump) = store_sourced(store, asset, &sourced, requested, None).await?;
+    Ok(match jump {
+        Some(jump) => jump.needs_confirmation(inserted),
+        None => RefreshOutcome::Stored {
+            source: sourced.source,
+            requested,
+            inserted,
+        },
+    })
 }
 
 async fn fill_gaps(
@@ -163,8 +322,10 @@ async fn fill_gaps(
     let backfill_first_day = (complete_through - Duration::days(BACKFILL_DAYS)).date_naive();
     let last_complete_day =
         (complete_through - Duration::hours(i64::from(DAILY_CLOSE_HOUR) + 1)).date_naive();
-    let missing_before =
-        missing_close_days(store, asset, backfill_first_day, last_complete_day).await?;
+    let stored_before = store
+        .daily_closes(asset, backfill_first_day, last_complete_day)
+        .await?;
+    let missing_before = missing_close_days(&stored_before, last_complete_day);
     if missing_before.is_empty() {
         return Ok((0, 0));
     }
@@ -173,14 +334,19 @@ async fn fill_gaps(
         .take(MAX_GAP_RANGES_PER_REFRESH)
     {
         let requested = HourRange::new(day_start(first), day_start(last + Duration::days(1)))?;
+        let anchor = stored_before.get(&(first - Duration::days(1))).copied();
         if let Ok(PriceLookup::Found(sourced)) =
             source.hourly_closes(asset, coin_id, requested).await
         {
-            store_sourced(store, asset, &sourced, requested).await.ok();
+            store_sourced(store, asset, &sourced, requested, anchor)
+                .await
+                .ok();
         }
     }
-    let missing_after =
-        missing_close_days(store, asset, backfill_first_day, last_complete_day).await?;
+    let stored_after = store
+        .daily_closes(asset, backfill_first_day, last_complete_day)
+        .await?;
+    let missing_after = missing_close_days(&stored_after, last_complete_day);
     let count = |days: &[NaiveDate]| u32::try_from(days.len()).unwrap_or(u32::MAX);
     Ok((
         count(&missing_before).saturating_sub(count(&missing_after)),
@@ -188,21 +354,18 @@ async fn fill_gaps(
     ))
 }
 
-async fn missing_close_days(
-    store: &impl PriceStore,
-    asset: &str,
-    first_day: NaiveDate,
+fn missing_close_days(
+    stored: &BTreeMap<NaiveDate, Decimal>,
     last_day: NaiveDate,
-) -> Result<Vec<NaiveDate>, AppError> {
-    let stored = store.daily_closes(asset, first_day, last_day).await?;
+) -> Vec<NaiveDate> {
     let Some(first_stored) = stored.keys().next().copied() else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
-    Ok(first_stored
+    first_stored
         .iter_days()
         .take_while(|day| *day <= last_day)
         .filter(|day| !stored.contains_key(day))
-        .collect())
+        .collect()
 }
 
 fn consecutive_runs(days: &[NaiveDate]) -> Vec<(NaiveDate, NaiveDate)> {
