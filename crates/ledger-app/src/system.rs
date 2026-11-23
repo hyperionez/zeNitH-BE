@@ -1,7 +1,9 @@
+use std::time::Duration;
+
 use chrono::{DateTime, Utc};
 use ledger_hash::Hash;
 
-use crate::{AppError, Clock, SaltSource};
+use crate::{AppError, Clock, SaltSource, Sleeper};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemClock;
@@ -9,6 +11,15 @@ pub struct SystemClock;
 impl Clock for SystemClock {
     fn now(&self) -> DateTime<Utc> {
         Utc::now()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemSleeper;
+
+impl Sleeper for SystemSleeper {
+    async fn sleep(&self, duration: Duration) {
+        tokio::time::sleep(duration).await;
     }
 }
 
