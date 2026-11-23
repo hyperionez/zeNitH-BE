@@ -510,7 +510,7 @@ pub async fn risk_report(
         .map(|stored_event| stored_event.event.clone())
         .collect();
     let state = ledger_state(&stored_events)?;
-    let valuation = value_state(&state, &latest_closes(prices, &state).await?)?;
+    let valuation = value_state(&state, &latest_closes(prices, &state).await?, clock.now())?;
     let forward_days = window_days(
         through_day,
         window.days().unwrap_or(RiskWindow::FORWARD_FALLBACK_DAYS),
