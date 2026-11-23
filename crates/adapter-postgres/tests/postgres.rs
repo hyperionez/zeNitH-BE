@@ -728,6 +728,7 @@ async fn schema_check_reports_a_database_behind_the_application() {
         .map(|migration| migration.version)
         .max()
         .unwrap();
+    assert_eq!(latest, 5);
 
     let unmigrated = database.store.ensure_schema_current().await;
     assert!(
