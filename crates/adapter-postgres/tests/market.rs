@@ -5,11 +5,11 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use adapter_postgres::PostgresLedgerStore;
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use ledger_app::{
-    hour_floor, record_event, refresh_prices, risk_report, update_settings, valuation, AppError,
-    Clock, EventDraft, HourRange, HourlyClose, InMemoryLedgerStore, InMemoryPriceStore,
-    InMemorySettingsStore, LedgerStore, PriceInterval, PriceLookup, PriceRefreshReport,
-    PriceSource, PriceStore, RefreshOutcome, RiskWindow, SaltSource, Settings, SettingsStore,
-    SourcedCloses, BACKFILL_DAYS, MAX_COIN_ID_BYTES, MAX_COIN_ID_ENTRIES,
+    accept_price_jump, hour_floor, record_event, refresh_prices, risk_report, update_settings,
+    valuation, AppError, Clock, EventDraft, HourRange, HourlyClose, InMemoryLedgerStore,
+    InMemoryPriceStore, InMemorySettingsStore, LedgerStore, PriceInterval, PriceLookup,
+    PriceRefreshReport, PriceSource, PriceStore, RefreshOutcome, RiskWindow, SaltSource, Settings,
+    SettingsStore, Sleeper, SourcedCloses, BACKFILL_DAYS, MAX_COIN_ID_BYTES, MAX_COIN_ID_ENTRIES,
     MAX_TARGET_ALLOCATION_ENTRIES,
 };
 use ledger_core::EventType;
@@ -38,6 +38,12 @@ impl SaltSource for CounterSalt {
     fn next_salt(&self) -> Result<Hash, AppError> {
         Ok([self.0.fetch_add(1, Ordering::SeqCst).wrapping_add(1); 32])
     }
+}
+
+struct NoSleep;
+
+impl Sleeper for NoSleep {
+    async fn sleep(&self, _duration: std::time::Duration) {}
 }
 
 struct WaveSource;
@@ -535,8 +541,22 @@ async fn concurrent_refreshes_store_exactly_one_row_per_asset_hour() {
     let no_coin_ids: BTreeMap<String, String> = BTreeMap::new();
 
     let (first, second) = tokio::join!(
-        refresh_prices(&database.store, &WaveSource, &clock, &names, &no_coin_ids),
-        refresh_prices(&database.store, &WaveSource, &clock, &names, &no_coin_ids),
+        refresh_prices(
+            &database.store,
+            &WaveSource,
+            &clock,
+            &NoSleep,
+            &names,
+            &no_coin_ids
+        ),
+        refresh_prices(
+            &database.store,
+            &WaveSource,
+            &clock,
+            &NoSleep,
+            &names,
+            &no_coin_ids
+        ),
     );
 
     let reports = [first.unwrap(), second.unwrap()];
@@ -582,11 +602,19 @@ async fn racing_sources_keep_the_first_stored_close_for_each_hour() {
         .collect();
 
     let (binance, coingecko) = tokio::join!(
-        refresh_prices(&database.store, &WaveSource, &clock, &names, &no_coin_ids),
+        refresh_prices(
+            &database.store,
+            &WaveSource,
+            &clock,
+            &NoSleep,
+            &names,
+            &no_coin_ids
+        ),
         refresh_prices(
             &database.store,
             &ShiftedWaveSource,
             &clock,
+            &NoSleep,
             &names,
             &no_coin_ids
         ),
@@ -637,6 +665,7 @@ async fn racing_sources_keep_the_first_stored_close_for_each_hour() {
         &database.store,
         &ShiftedWaveSource,
         &clock,
+        &NoSleep,
         &names,
         &no_coin_ids,
     )
@@ -690,17 +719,37 @@ async fn refresh_valuation_and_risk_report_match_in_memory() {
     let names = vec!["AAA".to_string(), "ZZZ".to_string()];
     let no_coin_ids: BTreeMap<String, String> = BTreeMap::new();
 
-    let postgres_report =
-        refresh_prices(&database.store, &WaveSource, &clock, &names, &no_coin_ids)
-            .await
-            .unwrap();
-    let memory_report = refresh_prices(&memory_prices, &WaveSource, &clock, &names, &no_coin_ids)
-        .await
-        .unwrap();
+    let postgres_report = refresh_prices(
+        &database.store,
+        &WaveSource,
+        &clock,
+        &NoSleep,
+        &names,
+        &no_coin_ids,
+    )
+    .await
+    .unwrap();
+    let memory_report = refresh_prices(
+        &memory_prices,
+        &WaveSource,
+        &clock,
+        &NoSleep,
+        &names,
+        &no_coin_ids,
+    )
+    .await
+    .unwrap();
     assert_eq!(postgres_report, memory_report);
-    let again = refresh_prices(&database.store, &WaveSource, &clock, &names, &no_coin_ids)
-        .await
-        .unwrap();
+    let again = refresh_prices(
+        &database.store,
+        &WaveSource,
+        &clock,
+        &NoSleep,
+        &names,
+        &no_coin_ids,
+    )
+    .await
+    .unwrap();
     assert!(again.assets.iter().all(|refresh| matches!(
         refresh.outcome,
         RefreshOutcome::UpToDate | RefreshOutcome::NotListed
@@ -772,12 +821,26 @@ async fn interior_gaps_are_backfilled_the_same_as_in_memory() {
     let clock = FixedClock(hour(10, 7) + Duration::minutes(30));
     let no_coin_ids: BTreeMap<String, String> = BTreeMap::new();
 
-    let postgres_report = refresh_prices(&database.store, &WaveSource, &clock, &[], &no_coin_ids)
-        .await
-        .unwrap();
-    let memory_report = refresh_prices(&memory_prices, &WaveSource, &clock, &[], &no_coin_ids)
-        .await
-        .unwrap();
+    let postgres_report = refresh_prices(
+        &database.store,
+        &WaveSource,
+        &clock,
+        &NoSleep,
+        &[],
+        &no_coin_ids,
+    )
+    .await
+    .unwrap();
+    let memory_report = refresh_prices(
+        &memory_prices,
+        &WaveSource,
+        &clock,
+        &NoSleep,
+        &[],
+        &no_coin_ids,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(postgres_report, memory_report);
     let btc = &postgres_report.assets[0];
@@ -803,9 +866,16 @@ async fn interior_gaps_are_backfilled_the_same_as_in_memory() {
     );
     assert_price_parity(&database.store, &memory_prices).await;
 
-    let again = refresh_prices(&database.store, &WaveSource, &clock, &[], &no_coin_ids)
-        .await
-        .unwrap();
+    let again = refresh_prices(
+        &database.store,
+        &WaveSource,
+        &clock,
+        &NoSleep,
+        &[],
+        &no_coin_ids,
+    )
+    .await
+    .unwrap();
     assert_eq!(again.assets[0].outcome, RefreshOutcome::UpToDate);
     assert_eq!(
         (
@@ -814,6 +884,133 @@ async fn interior_gaps_are_backfilled_the_same_as_in_memory() {
         ),
         (Some(0), Some(0))
     );
+
+    database.drop_database().await;
+}
+
+struct JumpingWaveSource {
+    from: DateTime<Utc>,
+}
+
+impl PriceSource for JumpingWaveSource {
+    async fn hourly_closes(
+        &self,
+        asset: &str,
+        coin_id: Option<&str>,
+        range: HourRange,
+    ) -> Result<PriceLookup, AppError> {
+        Ok(
+            match WaveSource.hourly_closes(asset, coin_id, range).await? {
+                PriceLookup::Found(sourced) => PriceLookup::Found(SourcedCloses {
+                    source: sourced.source,
+                    closes: sourced
+                        .closes
+                        .into_iter()
+                        .map(|close| HourlyClose {
+                            close: if close.hour_start >= self.from {
+                                close.close * Decimal::ONE_HUNDRED
+                            } else {
+                                close.close
+                            },
+                            ..close
+                        })
+                        .collect(),
+                }),
+                other => other,
+            },
+        )
+    }
+}
+
+#[tokio::test]
+async fn the_jump_guard_and_its_acceptance_match_in_memory() {
+    let Some(database) = TestDatabase::create().await else {
+        return;
+    };
+    let memory_prices = InMemoryPriceStore::default();
+    let PriceLookup::Found(seeded) = WaveSource
+        .hourly_closes(
+            "BTC",
+            None,
+            HourRange::new(hour(1, 0), hour(10, 0)).unwrap(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("BTC seharusnya ada");
+    };
+    database
+        .store
+        .insert_closes("BTC", "binance", &seeded.closes)
+        .await
+        .unwrap();
+    memory_prices
+        .insert_closes("BTC", "binance", &seeded.closes)
+        .await
+        .unwrap();
+    let clock = FixedClock(hour(10, 7) + Duration::minutes(30));
+    let source = JumpingWaveSource { from: hour(10, 3) };
+    let no_coin_ids: BTreeMap<String, String> = BTreeMap::new();
+
+    let postgres_report = refresh_prices(
+        &database.store,
+        &source,
+        &clock,
+        &NoSleep,
+        &[],
+        &no_coin_ids,
+    )
+    .await
+    .unwrap();
+    let memory_report =
+        refresh_prices(&memory_prices, &source, &clock, &NoSleep, &[], &no_coin_ids)
+            .await
+            .unwrap();
+
+    assert_eq!(postgres_report, memory_report);
+    let btc = &postgres_report.assets[0];
+    let RefreshOutcome::JumpNeedsConfirmation {
+        hour: jump_hour,
+        candidate_close,
+        inserted,
+        ..
+    } = btc.outcome
+    else {
+        panic!("{btc:?}");
+    };
+    assert_eq!((jump_hour, inserted), (hour(10, 3), 3));
+    assert_eq!((btc.gap_days_filled, btc.gap_days_remaining), (None, None));
+    assert_price_parity(&database.store, &memory_prices).await;
+
+    let postgres_accept = accept_price_jump(
+        &database.store,
+        &source,
+        &clock,
+        "BTC",
+        None,
+        jump_hour,
+        candidate_close,
+    )
+    .await
+    .unwrap();
+    let memory_accept = accept_price_jump(
+        &memory_prices,
+        &source,
+        &clock,
+        "BTC",
+        None,
+        jump_hour,
+        candidate_close,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(postgres_accept, memory_accept);
+    assert!(
+        matches!(postgres_accept, RefreshOutcome::Stored { inserted: 4, .. }),
+        "{postgres_accept:?}"
+    );
+    assert_price_parity(&database.store, &memory_prices).await;
 
     database.drop_database().await;
 }
