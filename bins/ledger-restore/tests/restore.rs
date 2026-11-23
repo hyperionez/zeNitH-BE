@@ -97,6 +97,7 @@ fn settings() -> Settings {
         ]),
         backup_target: Some("Z:/folder-sinkron-sintetis".to_string()),
         backup_interval_hours: Some(24),
+        coin_ids: BTreeMap::from([("SOL".to_string(), "solana".to_string())]),
     }
 }
 
@@ -170,7 +171,7 @@ impl Source {
 
     async fn seed(&self) {
         let drafts = [
-            draft(EventType::Deposit, None, "0", "900", 0),
+            draft(EventType::Deposit, None, "0", "900.25", 0),
             draft(EventType::Buy, Some("BTC"), "12", "36", 1),
             draft(
                 EventType::Buy,
@@ -304,7 +305,7 @@ async fn backup_file(source: &Source, dir: &Path) -> String {
 }
 
 fn assert_no_leak(stderr: &str, passphrase: &str) {
-    for secret in [passphrase, SECRET_NOTE, "900", "0.0375"] {
+    for secret in [passphrase, SECRET_NOTE, "900.25", "0.0375"] {
         assert!(!stderr.contains(secret), "{secret} bocor: {stderr}");
     }
 }
@@ -446,7 +447,7 @@ async fn failure_after_creation_drops_the_target() {
         assert!(!leftover, "kasus {index}: database restore tertinggal");
         assert!(error.contains(TARGET_DROPPED), "kasus {index}: {error}");
         assert!(!error.contains(SECRET_NOTE), "{error}");
-        assert!(!error.contains("900"), "{error}");
+        assert!(!error.contains("900.25"), "{error}");
     }
 }
 
@@ -502,7 +503,7 @@ async fn binary_restores_byte_identical_events_and_settings() {
     assert!(stdout.contains("grants.sql"), "{stdout}");
     for secret in [
         SECRET_NOTE,
-        "900",
+        "900.25",
         "0.0375",
         "0.55",
         "folder-sinkron-sintetis",
@@ -657,13 +658,13 @@ async fn binary_reads_the_passphrase_from_stdin_exactly() {
 #[test]
 fn store_errors_are_reduced_to_a_fixed_message_and_sqlstate() {
     let raw = AppError::Store(format!(
-        "new row violates check constraint; Failing row contains ({SECRET_NOTE}, 900) [SQLSTATE 23514]"
+        "new row violates check constraint; Failing row contains ({SECRET_NOTE}, 900.25) [SQLSTATE 23514]"
     ));
     let message = quiet(raw);
     assert!(message.contains(DATABASE_FAILED), "{message}");
     assert!(message.contains("SQLSTATE 23514"), "{message}");
     assert!(!message.contains(SECRET_NOTE), "{message}");
-    assert!(!message.contains("900"), "{message}");
+    assert!(!message.contains("900.25"), "{message}");
     assert!(!message.contains("Failing row"), "{message}");
 
     let untagged = quiet(AppError::Store(format!("bocor {SECRET_NOTE}")));
@@ -682,7 +683,7 @@ async fn database_rejection_of_the_last_event_is_sanitized_and_dropped() {
         &ledger,
         &SystemClock,
         &OsSaltSource,
-        draft(EventType::Deposit, None, "0", "900", 0),
+        draft(EventType::Deposit, None, "0", "900.25", 0),
     )
     .await
     .unwrap();
@@ -704,7 +705,7 @@ async fn database_rejection_of_the_last_event_is_sanitized_and_dropped() {
     assert!(error.contains(DATABASE_FAILED), "{error}");
     assert!(error.contains(TARGET_DROPPED), "{error}");
     assert!(!error.contains(SECRET_NOTE), "{error}");
-    assert!(!error.contains("900"), "{error}");
+    assert!(!error.contains("900.25"), "{error}");
 }
 
 #[tokio::test]
