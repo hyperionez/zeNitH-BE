@@ -45,6 +45,10 @@ fn settings() -> Settings {
         target_allocation: BTreeMap::from([("BTC".to_string(), decimal("0.6"))]),
         backup_target: Some("E:/sinkron".to_string()),
         backup_interval_hours: Some(24),
+        coin_ids: BTreeMap::from([
+            ("AAA".to_string(), "alpha-token".to_string()),
+            ("BTC".to_string(), "bitcoin".to_string()),
+        ]),
     }
 }
 
