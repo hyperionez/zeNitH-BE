@@ -6,7 +6,7 @@ use adapter_prices::{
     KLINES_PAGE_LIMIT,
 };
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use ledger_app::{AppError, HourRange, PriceSource};
+use ledger_app::{AppError, HourRange, PriceFailureKind, PriceLookup, PriceSource};
 use rust_decimal::Decimal;
 
 mod support;
@@ -476,16 +476,31 @@ async fn the_port_reports_the_source_and_maps_errors() {
     let range = HourRange::new(hour(1, 0), hour(1, 3)).unwrap();
     let server = MockServer::start(vec![
         MockResponse::json(200, fixture("binance_klines.json")),
+        MockResponse::json(400, fixture("binance_invalid_symbol.json")),
         MockResponse::json(500, "{}"),
     ])
     .await;
     let binance = client(&server);
 
-    let sourced = binance.hourly_closes("BTC", range).await.unwrap().unwrap();
+    let PriceLookup::Found(sourced) = binance
+        .hourly_closes("BTC", Some("ignored-id"), range)
+        .await
+        .unwrap()
+    else {
+        panic!("harga BTC seharusnya ditemukan");
+    };
     assert_eq!(sourced.source, BINANCE_SOURCE);
     assert_eq!(sourced.closes.len(), 3);
+    assert_eq!(
+        binance.hourly_closes("ZZZ", None, range).await.unwrap(),
+        PriceLookup::NotListed
+    );
     assert!(matches!(
-        binance.hourly_closes("BTC", range).await,
-        Err(AppError::PriceSource(message)) if message.contains("500")
+        binance.hourly_closes("BTC", None, range).await,
+        Err(AppError::PriceSource {
+            kind: PriceFailureKind::Status(500),
+            detail,
+        }) if detail.contains("500") && detail.contains(BINANCE_SOURCE)
     ));
+    assert!(query_value(&server.requests()[0], "symbol").is_some_and(|pair| pair == "BTCUSDT"));
 }
