@@ -1,7 +1,10 @@
 use std::str::FromStr;
 
 use chrono::{DateTime, Duration, Utc};
-use ledger_app::{clip_untrusted, AppError, HourRange, HourlyClose, PriceSource, SourcedCloses};
+use ledger_app::{
+    clip_untrusted, AppError, CoinCandidate, CoinDirectory, HourRange, HourlyClose, PriceLookup,
+    PriceSource, SourcedCloses, MAX_COIN_CANDIDATES,
+};
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::StatusCode;
 use rust_decimal::Decimal;
@@ -11,31 +14,16 @@ use serde::Deserialize;
 use serde_json::Number;
 use tokio::sync::OnceCell;
 
-use crate::http::{json_error, validate_asset, HttpLimits, PoliteClient, PriceFetchError};
+use crate::http::{
+    json_error, price_source_error, validate_asset, validate_coin_id, HttpLimits, PoliteClient,
+    PriceFetchError,
+};
 
 pub const COINGECKO_SOURCE: &str = "coingecko";
 pub const COINGECKO_PUBLIC_URL: &str = "https://api.coingecko.com/api/v3";
 pub const DEMO_API_KEY_HEADER: &str = "x-cg-demo-api-key";
 pub const MAX_CHUNK_DAYS: i64 = 90;
 pub const CLOSE_TOLERANCE_MINUTES: i64 = 10;
-pub const MAX_COIN_ID_BYTES: usize = 128;
-
-pub const REVIEWED_COIN_IDS: [(&str, &str); 7] = [
-    ("BTC", "bitcoin"),
-    ("ETH", "ethereum"),
-    ("SOL", "solana"),
-    ("BNB", "binancecoin"),
-    ("XRP", "ripple"),
-    ("DOGE", "dogecoin"),
-    ("HYPE", "hyperliquid"),
-];
-
-pub fn reviewed_coin_id(asset: &str) -> Option<&'static str> {
-    REVIEWED_COIN_IDS
-        .iter()
-        .find(|(symbol, _)| *symbol == asset)
-        .map(|(_, id)| *id)
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,26 +47,26 @@ fn malformed(reason: impl Into<String>) -> PriceFetchError {
     PriceFetchError::Malformed(reason.into())
 }
 
-fn is_safe_coin_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= MAX_COIN_ID_BYTES
-        && id.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
-        })
-}
-
 pub fn parse_coins_list(body: &[u8]) -> Result<Vec<CoinListing>, PriceFetchError> {
     serde_json::from_slice(body).map_err(|error| malformed(json_error(&error)))
 }
 
-pub fn unique_coin_id(listings: &[CoinListing], asset: &str) -> Option<String> {
-    let mut matches = listings
+pub fn matching_candidates(listings: &[CoinListing], asset: &str) -> Vec<CoinCandidate> {
+    let mut matches: Vec<&CoinListing> = listings
         .iter()
-        .filter(|listing| listing.symbol.eq_ignore_ascii_case(asset));
-    match (matches.next(), matches.next()) {
-        (Some(only), None) if is_safe_coin_id(&only.id) => Some(only.id.clone()),
-        _ => None,
-    }
+        .filter(|listing| listing.symbol.eq_ignore_ascii_case(asset))
+        .filter(|listing| ledger_app::validate_coin_id(&listing.id).is_ok())
+        .collect();
+    matches.sort_by(|left, right| left.id.cmp(&right.id));
+    matches
+        .into_iter()
+        .take(MAX_COIN_CANDIDATES)
+        .map(|listing| CoinCandidate {
+            id: listing.id.clone(),
+            symbol: clip_untrusted(&listing.symbol).to_string(),
+            name: clip_untrusted(&listing.name).to_string(),
+        })
+        .collect()
 }
 
 pub fn parse_market_chart(body: &[u8]) -> Result<Vec<(DateTime<Utc>, Decimal)>, PriceFetchError> {
@@ -202,22 +190,20 @@ impl CoinGeckoClient {
             .map(Vec::as_slice)
     }
 
-    pub async fn coin_id(&self, asset: &str) -> Result<Option<String>, PriceFetchError> {
+    pub async fn coin_candidates(
+        &self,
+        asset: &str,
+    ) -> Result<Vec<CoinCandidate>, PriceFetchError> {
         validate_asset(asset)?;
-        if let Some(id) = reviewed_coin_id(asset) {
-            return Ok(Some(id.to_string()));
-        }
-        Ok(unique_coin_id(self.listings().await?, asset))
+        Ok(matching_candidates(self.listings().await?, asset))
     }
 
     pub async fn fetch_hourly_closes(
         &self,
-        asset: &str,
+        id: &str,
         range: HourRange,
     ) -> Result<Option<Vec<HourlyClose>>, PriceFetchError> {
-        let Some(id) = self.coin_id(asset).await? else {
-            return Ok(None);
-        };
+        validate_coin_id(id)?;
         let tolerance = Duration::minutes(CLOSE_TOLERANCE_MINUTES);
         let mut closes = Vec::new();
         let mut chunk_start = range.start();
@@ -256,16 +242,31 @@ impl PriceSource for CoinGeckoClient {
     async fn hourly_closes(
         &self,
         asset: &str,
+        coin_id: Option<&str>,
         range: HourRange,
-    ) -> Result<Option<SourcedCloses>, AppError> {
-        self.fetch_hourly_closes(asset, range)
-            .await
-            .map(|closes| {
-                closes.map(|closes| SourcedCloses {
-                    source: COINGECKO_SOURCE.to_string(),
-                    closes,
+    ) -> Result<PriceLookup, AppError> {
+        let lookup = match coin_id {
+            None => self
+                .coin_candidates(asset)
+                .await
+                .map(PriceLookup::NeedsCoinId),
+            Some(id) => self.fetch_hourly_closes(id, range).await.map(|closes| {
+                closes.map_or(PriceLookup::NotListed, |closes| {
+                    PriceLookup::Found(SourcedCloses {
+                        source: COINGECKO_SOURCE.to_string(),
+                        closes,
+                    })
                 })
-            })
-            .map_err(|error| AppError::PriceSource(format!("{COINGECKO_SOURCE}: {error}")))
+            }),
+        };
+        lookup.map_err(|error| price_source_error(COINGECKO_SOURCE, &error))
+    }
+}
+
+impl CoinDirectory for CoinGeckoClient {
+    async fn coin_candidates(&self, asset: &str) -> Result<Vec<CoinCandidate>, AppError> {
+        CoinGeckoClient::coin_candidates(self, asset)
+            .await
+            .map_err(|error| price_source_error(COINGECKO_SOURCE, &error))
     }
 }
