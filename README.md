@@ -108,6 +108,7 @@ crates/
   backup/            backup terenkripsi (Argon2id + AES-256-GCM), file dan rotasi
 bins/
   ledger-restore/    pulihkan backup ke database baru lalu verifikasi chain
+  ledger-price-purge/ hapus harga per jam yang salah untuk satu aset dan rentang
 infra/               compose, roles.sql (sekali), grants.sql (ulang setelah tiap migration)
 spec/
   fixtures/          kasus replay (ledger-v1, ledger-v2) dari oracle Python
@@ -148,6 +149,12 @@ DATABASE_URL=postgres://<owner>:<password>@localhost:5432/postgres \
 ```
 
 `ledger-restore` meminta passphrase tanpa echo (atau membacanya dari stdin bila bukan terminal), mendekripsi dan memverifikasi file, membuat database baru `ledger_restore_<akhiran>` (default: waktu UTC), menjalankan migration, menyalin event dan pengaturan, lalu memverifikasi ulang chain, jumlah event, dan head. Bila ada langkah yang gagal setelah database dibuat, database itu dihapus lagi. Setelah berhasil: arahkan aplikasi ke database baru (atau ganti namanya secara manual) dan jalankan ulang `infra/grants.sql` terhadapnya.
+
+Harga per jam yang salah dihapus per hari penuh (UTC, `--from` dan `--to` tepat 00:00) dengan kredensial pemilik; tanpa `--yes` hanya menghitung baris. Refresh berikutnya mengisi ulang hari yang dihapus hanya bila masih dalam 365 hari terakhir dan sesudah hari pertama yang masih tersimpan, maksimal 20 rentang per refresh, atau lewat refresh ekor bila penghapusan mencapai data terbaru:
+
+```
+DATABASE_URL=postgres://<owner>:<password>@localhost:5432/<db>   cargo run -p ledger-price-purge -- --asset BTC --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z [--yes]
+```
 
 ## Lisensi
 
