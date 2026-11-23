@@ -10,6 +10,7 @@ pub const USD_CASH_ASSET: &str = "USDT";
 pub const DEFAULT_BENCHMARK_ASSET: &str = "BTC";
 pub const BACKFILL_DAYS: i64 = 365;
 pub const MAX_CONCURRENT_PRICE_FETCHES: usize = 4;
+pub const MAX_GAP_RANGES_PER_REFRESH: usize = 20;
 pub const MAX_ASSET_SYMBOL_BYTES: usize = 20;
 pub const PRICE_DECIMAL_PLACES: u32 = 18;
 pub const PRICE_CEILING: Decimal = Decimal::from_parts(1_410_065_408, 2, 0, false, 0);
@@ -20,6 +21,10 @@ pub const MAX_BACKUP_INTERVAL_HOURS: u32 = 8760;
 pub const SETTINGS_RATE_DECIMAL_PLACES: u32 = 8;
 pub const MAX_TARGET_ALLOCATION_ENTRIES: usize = 100;
 pub const MAX_UNTRUSTED_TEXT_CHARS: usize = 64;
+pub const MAX_COIN_ID_BYTES: usize = 128;
+pub const MAX_COIN_ID_ENTRIES: usize = 100;
+pub const MAX_COIN_CANDIDATES: usize = 10;
+pub const STALE_AFTER_HOURS: i64 = 24;
 
 pub fn clip_untrusted(text: &str) -> &str {
     text.char_indices()
@@ -42,6 +47,22 @@ pub fn validate_asset_symbol(asset: &str) -> Result<(), AppError> {
     }
 }
 
+pub fn validate_coin_id(id: &str) -> Result<(), AppError> {
+    let well_formed = !id.is_empty()
+        && id.len() <= MAX_COIN_ID_BYTES
+        && id.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        });
+    if well_formed {
+        Ok(())
+    } else {
+        Err(AppError::InvalidQuery(format!(
+            "id koin {:?} harus 1-{MAX_COIN_ID_BYTES} huruf kecil, angka, - atau _",
+            clip_untrusted(id)
+        )))
+    }
+}
+
 pub fn validate_source_name(source: &str) -> Result<(), AppError> {
     let well_formed = !source.is_empty()
         && source.len() <= MAX_SOURCE_NAME_BYTES
@@ -51,9 +72,10 @@ pub fn validate_source_name(source: &str) -> Result<(), AppError> {
     if well_formed {
         Ok(())
     } else {
-        Err(AppError::PriceSource(format!(
-            "nama sumber harga {source:?} tidak sah"
-        )))
+        Err(AppError::PriceSource {
+            kind: PriceFailureKind::Rejected,
+            detail: format!("nama sumber harga {:?} tidak sah", clip_untrusted(source)),
+        })
     }
 }
 
@@ -126,12 +148,55 @@ pub struct SourcedCloses {
     pub closes: Vec<HourlyClose>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoinCandidate {
+    pub id: String,
+    pub symbol: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PriceLookup {
+    Found(SourcedCloses),
+    NotListed,
+    NeedsCoinId(Vec<CoinCandidate>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriceFailureKind {
+    RateLimited,
+    Network,
+    Status(u16),
+    Malformed,
+    Rejected,
+    Store,
+    Other,
+}
+
+impl PriceFailureKind {
+    pub fn is_retryable(self) -> bool {
+        match self {
+            Self::RateLimited | Self::Network => true,
+            Self::Status(status) => (500..600).contains(&status),
+            Self::Malformed | Self::Rejected | Self::Store | Self::Other => false,
+        }
+    }
+}
+
 pub trait PriceSource: Send + Sync {
     fn hourly_closes(
         &self,
         asset: &str,
+        coin_id: Option<&str>,
         range: HourRange,
-    ) -> impl Future<Output = Result<Option<SourcedCloses>, AppError>> + Send;
+    ) -> impl Future<Output = Result<PriceLookup, AppError>> + Send;
+}
+
+pub trait CoinDirectory: Send + Sync {
+    fn coin_candidates(
+        &self,
+        asset: &str,
+    ) -> impl Future<Output = Result<Vec<CoinCandidate>, AppError>> + Send;
 }
 
 #[derive(Debug, Clone)]
@@ -146,11 +211,12 @@ impl<Primary: PriceSource, Fallback: PriceSource> PriceSource
     async fn hourly_closes(
         &self,
         asset: &str,
+        coin_id: Option<&str>,
         range: HourRange,
-    ) -> Result<Option<SourcedCloses>, AppError> {
-        match self.primary.hourly_closes(asset, range).await? {
-            Some(sourced) => Ok(Some(sourced)),
-            None => self.fallback.hourly_closes(asset, range).await,
+    ) -> Result<PriceLookup, AppError> {
+        match self.primary.hourly_closes(asset, coin_id, range).await? {
+            PriceLookup::NotListed => self.fallback.hourly_closes(asset, coin_id, range).await,
+            other => Ok(other),
         }
     }
 }
@@ -233,13 +299,14 @@ pub trait PriceStore: Send + Sync {
     ) -> impl Future<Output = Result<Vec<PricePoint>, AppError>> + Send;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Settings {
     pub risk_free_rate: Decimal,
     pub benchmark_asset: String,
     pub target_allocation: BTreeMap<String, Decimal>,
     pub backup_target: Option<String>,
     pub backup_interval_hours: Option<u32>,
+    pub coin_ids: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -250,7 +317,22 @@ impl Default for Settings {
             target_allocation: BTreeMap::new(),
             backup_target: None,
             backup_interval_hours: None,
+            coin_ids: BTreeMap::new(),
         }
+    }
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Settings")
+            .field("risk_free_rate", &self.risk_free_rate)
+            .field("benchmark_asset", &self.benchmark_asset)
+            .field("target_count", &self.target_allocation.len())
+            .field("backup_target", &self.backup_target)
+            .field("backup_interval_hours", &self.backup_interval_hours)
+            .field("coin_id_count", &self.coin_ids.len())
+            .finish()
     }
 }
 
@@ -299,6 +381,16 @@ impl Settings {
             return invalid(format!(
                 "interval backup harus 1-{MAX_BACKUP_INTERVAL_HOURS} jam"
             ));
+        }
+        if self.coin_ids.len() > MAX_COIN_ID_ENTRIES {
+            return invalid(format!("id koin maksimal {MAX_COIN_ID_ENTRIES} aset"));
+        }
+        for (asset, coin_id) in &self.coin_ids {
+            validate_asset_symbol(asset).or_else(|error| invalid(error.to_string()))?;
+            if asset == USD_CASH_ASSET {
+                return invalid("USDT tidak butuh id koin".to_string());
+            }
+            validate_coin_id(coin_id).or_else(|error| invalid(error.to_string()))?;
         }
         Ok(())
     }
