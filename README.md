@@ -102,9 +102,9 @@ Yang tidak dijamin: kebenaran isi transaksi (itu tugas rekonsiliasi), record yan
 crates/
   ledger-core/       replay, validasi, aturan average cost
   ledger-hash/       payload kanonik, keccak256, Merkle, bukti
-  ledger-app/        use case + port (LedgerStore, PriceStore, PriceSource, SettingsStore, Clock, SaltSource)
-  adapter-postgres/  implementasi LedgerStore, PriceStore, SettingsStore, migration
-  adapter-prices/    harga per jam: Binance klines, fallback CoinGecko
+  ledger-app/        use case + port (LedgerStore, PriceStore, PriceSource, SettingsStore, CategoryStore, CategorySource, Clock, SaltSource)
+  adapter-postgres/  implementasi LedgerStore, PriceStore, SettingsStore, CategoryStore, migration
+  adapter-prices/    harga per jam: Binance klines, fallback CoinGecko; kategori aset dari CoinGecko
   backup/            backup terenkripsi (Argon2id + AES-256-GCM), file dan rotasi
 bins/
   ledger-restore/    pulihkan backup ke database baru lalu verifikasi chain
@@ -134,7 +134,7 @@ DATABASE_URL=postgres://<user>:<password>@localhost:5432/<db> cargo test --works
 
 ## Backup dan restore
 
-Backup berisi semua event persis seperti tersimpan (seq, field, salt, hash) dan baris `settings`. Harga tidak ikut karena bisa diambil ulang.
+Backup berisi semua event persis seperti tersimpan (seq, field, salt, hash) dan baris `settings`. Harga dan kategori aset tidak ikut karena bisa diambil ulang.
 
 - File `zenith-backup-YYYYMMDDTHHMMSSZ.zbk` (UTC) ditulis ke folder pilihan pengguna, misalnya folder yang disinkron ke cloud. Backup otomatis dibuat saat aplikasi dibuka bila backup terbaru berumur lebih dari 24 jam; 30 file terbaru disimpan, file lain yang bukan milik zeNitH tidak disentuh.
 - Isi file dienkripsi AES-256-GCM dengan kunci dari passphrase (minimal 12 karakter) lewat Argon2id. Header (magic, versi, parameter Argon2, salt, nonce) ikut diautentikasi. Passphrase hilang berarti backup tidak bisa dibuka.
