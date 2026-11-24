@@ -166,6 +166,16 @@ impl PoliteClient {
     }
 
     pub async fn get(&self, url: Url, headers: HeaderMap) -> Result<Fetched, PriceFetchError> {
+        self.get_capped(url, headers, self.limits.max_body_bytes)
+            .await
+    }
+
+    pub async fn get_capped(
+        &self,
+        url: Url,
+        headers: HeaderMap,
+        max_body_bytes: usize,
+    ) -> Result<Fetched, PriceFetchError> {
         self.wait_politely().await?;
         let mut response = self
             .client
@@ -180,7 +190,7 @@ impl PoliteClient {
             *self.cooldown_until.lock().await = Some(Instant::now() + retry_after);
             return Err(PriceFetchError::RateLimited { retry_after });
         }
-        let limit = self.limits.max_body_bytes;
+        let limit = max_body_bytes.min(self.limits.max_body_bytes);
         if response
             .content_length()
             .is_some_and(|length| length > u64::try_from(limit).unwrap_or(u64::MAX))
