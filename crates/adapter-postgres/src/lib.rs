@@ -3,9 +3,10 @@ use std::fmt::Display;
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use ledger_app::{
-    day_start, AppError, EventFilter, EventPage, EventView, ExportedEvent, HourRange, HourlyClose,
-    LedgerExport, LedgerReader, LedgerStore, PageRequest, PriceInterval, PricePoint, PriceStore,
-    Settings, SettingsStore, StoredEvent, DAILY_CLOSE_HOUR,
+    day_start, AppError, AssetCategory, CategoryStore, EventFilter, EventPage, EventView,
+    ExportedEvent, FetchedCategory, HourRange, HourlyClose, LedgerExport, LedgerReader,
+    LedgerStore, PageRequest, PriceInterval, PricePoint, PriceStore, Settings, SettingsStore,
+    StoredCategory, StoredEvent, DAILY_CLOSE_HOUR,
 };
 use ledger_core::{Event, EventType};
 use ledger_hash::HASH_VERSION;
@@ -79,6 +80,20 @@ const SELECT_PRICE_SERIES: &str = "SELECT date_bin($2::text::interval, hour_star
 const SELECT_SETTINGS: &str = "SELECT risk_free_rate, benchmark_asset, target_allocation::text,      backup_target, backup_interval_hours, coin_ids::text FROM settings WHERE singleton";
 
 const UPSERT_SETTINGS: &str = "INSERT INTO settings (singleton, risk_free_rate, benchmark_asset,      target_allocation, backup_target, backup_interval_hours, coin_ids)      VALUES (TRUE, $1, $2, $3::jsonb, $4, $5, $6::jsonb)      ON CONFLICT (singleton) DO UPDATE SET risk_free_rate = EXCLUDED.risk_free_rate,      benchmark_asset = EXCLUDED.benchmark_asset, target_allocation = EXCLUDED.target_allocation,      backup_target = EXCLUDED.backup_target,      backup_interval_hours = EXCLUDED.backup_interval_hours,      coin_ids = EXCLUDED.coin_ids, updated_at = now()";
+
+const SELECT_CATEGORIES: &str =
+    "SELECT asset, category, fetched_at, attempted_at FROM asset_categories ORDER BY asset";
+
+const UPSERT_CATEGORY: &str =
+    "INSERT INTO asset_categories (asset, category, fetched_at, attempted_at) \
+     VALUES ($1, $2, $3, $3) ON CONFLICT (asset) DO UPDATE \
+     SET category = EXCLUDED.category, fetched_at = EXCLUDED.fetched_at, \
+     attempted_at = EXCLUDED.attempted_at";
+
+const RECORD_CATEGORY_ATTEMPT: &str = "INSERT INTO asset_categories (asset, attempted_at) \
+     VALUES ($1, $2) ON CONFLICT (asset) DO UPDATE SET attempted_at = EXCLUDED.attempted_at";
+
+type CategoryRow = (String, Option<String>, Option<DateTime<Utc>>, DateTime<Utc>);
 
 #[derive(Debug, Clone)]
 pub struct PostgresLedgerStore {
@@ -363,6 +378,70 @@ impl PriceStore for PostgresLedgerStore {
                 close,
             })
             .collect())
+    }
+}
+
+impl CategoryStore for PostgresLedgerStore {
+    async fn load_categories(&self) -> Result<BTreeMap<String, StoredCategory>, AppError> {
+        let rows: Vec<CategoryRow> = sqlx::query_as(SELECT_CATEGORIES)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(store_error)?;
+        rows.into_iter()
+            .map(|(asset, code, fetched_at, attempted_at)| {
+                let fetched = match (code, fetched_at) {
+                    (Some(code), Some(fetched_at)) => Some(FetchedCategory {
+                        category: AssetCategory::from_code(&code).ok_or_else(|| {
+                            AppError::Store(format!("kategori aset tidak dikenal: {code}"))
+                        })?,
+                        fetched_at,
+                    }),
+                    (None, None) => None,
+                    _ => {
+                        return Err(AppError::Store(format!(
+                            "kategori {asset} tanpa waktu ambil"
+                        )))
+                    }
+                };
+                Ok((
+                    asset,
+                    StoredCategory {
+                        fetched,
+                        attempted_at,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    async fn record_failed_attempt(
+        &self,
+        asset: &str,
+        attempted_at: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        sqlx::query(RECORD_CATEGORY_ATTEMPT)
+            .bind(asset)
+            .bind(attempted_at)
+            .execute(&self.pool)
+            .await
+            .map_err(database_error)?;
+        Ok(())
+    }
+
+    async fn upsert_category(
+        &self,
+        asset: &str,
+        category: AssetCategory,
+        fetched_at: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        sqlx::query(UPSERT_CATEGORY)
+            .bind(asset)
+            .bind(category.as_code())
+            .bind(fetched_at)
+            .execute(&self.pool)
+            .await
+            .map_err(database_error)?;
+        Ok(())
     }
 }
 
