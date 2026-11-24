@@ -1,13 +1,14 @@
 use std::str::FromStr;
 
 use adapter_prices::{
-    hourly_closes_from_points, matching_candidates, parse_coins_list, parse_market_chart,
-    CoinGeckoClient, PriceFetchError, COINGECKO_SOURCE, DEMO_API_KEY_HEADER, MAX_CHUNK_DAYS,
+    hourly_closes_from_points, matching_candidates, parse_coin_categories, parse_coins_list,
+    parse_market_chart, CoinGeckoClient, HttpLimits, PriceFetchError, COINGECKO_SOURCE,
+    COIN_DETAIL_MAX_BODY_BYTES, DEMO_API_KEY_HEADER, MAX_CHUNK_DAYS, MAX_COIN_CATEGORIES,
 };
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ledger_app::{
-    coin_id_candidates, AppError, CoinCandidate, HourRange, HourlyClose, PriceFailureKind,
-    PriceLookup, PriceSource, MAX_COIN_CANDIDATES, MAX_UNTRUSTED_TEXT_CHARS,
+    coin_id_candidates, AppError, CategorySource, CoinCandidate, HourRange, HourlyClose,
+    PriceFailureKind, PriceLookup, PriceSource, MAX_COIN_CANDIDATES, MAX_UNTRUSTED_TEXT_CHARS,
 };
 use rust_decimal::Decimal;
 use secrecy::SecretString;
@@ -504,5 +505,215 @@ async fn keys_with_header_breaking_characters_are_refused_locally() {
         .await;
 
     assert!(matches!(outcome, Err(PriceFetchError::Client(message)) if !message.contains("key")));
+    assert!(server.requests().is_empty());
+}
+
+#[test]
+fn coin_detail_categories_skip_nulls_and_keep_their_order() {
+    assert_eq!(
+        parse_coin_categories(&fixture("coingecko_coin_detail.json")).unwrap(),
+        vec![
+            "Real World Assets (RWA)".to_string(),
+            "Decentralized Finance (DeFi)".to_string()
+        ]
+    );
+    assert_eq!(
+        parse_coin_categories(b"{\"categories\":[]}").unwrap(),
+        Vec::<String>::new()
+    );
+    for body in [
+        b"".as_slice(),
+        b"[]",
+        b"{}",
+        b"{\"categories\":null}",
+        b"{\"categories\":\"Meme\"}",
+        b"{\"categories\":[1]}",
+        b"{\"categories\":[{\"name\":\"Meme\"}]}",
+        b"{\"categories\":[\"Meme\"]",
+    ] {
+        assert!(
+            matches!(
+                parse_coin_categories(body),
+                Err(PriceFetchError::Malformed(_))
+            ),
+            "{}",
+            String::from_utf8_lossy(body)
+        );
+    }
+}
+
+#[test]
+fn coin_detail_categories_are_clipped_and_capped() {
+    let long_name = "C".repeat(10_000);
+    let names: Vec<serde_json::Value> = (0..MAX_COIN_CATEGORIES * 3)
+        .map(|index| {
+            if index % 2 == 0 {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::String(format!("{index}{long_name}"))
+            }
+        })
+        .collect();
+    let body = serde_json::to_vec(&serde_json::json!({ "categories": names })).unwrap();
+
+    let parsed = parse_coin_categories(&body).unwrap();
+
+    assert_eq!(parsed.len(), MAX_COIN_CATEGORIES);
+    assert!(parsed.starts_with(&["1".to_string() + &"C".repeat(MAX_UNTRUSTED_TEXT_CHARS - 1)]));
+    assert!(parsed
+        .iter()
+        .all(|name| name.chars().count() == MAX_UNTRUSTED_TEXT_CHARS));
+}
+
+#[tokio::test]
+async fn categories_use_the_mapped_id_the_lean_query_and_the_key_header() {
+    let server = MockServer::start(vec![MockResponse::json(
+        200,
+        fixture("coingecko_coin_detail.json"),
+    )])
+    .await;
+    let coingecko = client(&server, Some("demo-key-123"));
+
+    let categories = CategorySource::coin_categories(&coingecko, "alpha-token")
+        .await
+        .unwrap();
+
+    assert_eq!(categories.len(), 2);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0].starts_with("GET /coins/alpha-token?"),
+        "{}",
+        requests[0]
+    );
+    for flag in [
+        "localization",
+        "tickers",
+        "market_data",
+        "community_data",
+        "developer_data",
+        "sparkline",
+    ] {
+        assert_eq!(
+            query_value(&requests[0], flag).as_deref(),
+            Some("false"),
+            "{flag}"
+        );
+    }
+    assert!(requests[0]
+        .to_lowercase()
+        .contains(&format!("{DEMO_API_KEY_HEADER}: demo-key-123")));
+}
+
+#[tokio::test]
+async fn coin_detail_bodies_have_their_own_smaller_cap() {
+    let names = |bytes: usize| format!("{{\"categories\":[\"{}\"]}}", "M".repeat(bytes));
+    let roomy = HttpLimits {
+        max_body_bytes: 4 * COIN_DETAIL_MAX_BODY_BYTES,
+        ..fast_limits()
+    };
+    let server = MockServer::start(vec![
+        MockResponse::json(200, names(COIN_DETAIL_MAX_BODY_BYTES + 1)),
+        MockResponse::json(200, names(COIN_DETAIL_MAX_BODY_BYTES - 64)),
+    ])
+    .await;
+    let coingecko = CoinGeckoClient::new(&server.base_url, roomy, None).unwrap();
+
+    assert_eq!(COIN_DETAIL_MAX_BODY_BYTES, 1024 * 1024);
+    assert!(matches!(
+        coingecko.fetch_coin_categories("alpha-token").await,
+        Err(PriceFetchError::TooLarge {
+            limit: COIN_DETAIL_MAX_BODY_BYTES
+        })
+    ));
+    assert_eq!(
+        coingecko
+            .fetch_coin_categories("alpha-token")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let undeclared = MockServer::start(vec![MockResponse {
+        declare_length: false,
+        ..MockResponse::json(200, names(COIN_DETAIL_MAX_BODY_BYTES + 1))
+    }])
+    .await;
+    let outcome = CategorySource::coin_categories(
+        &CoinGeckoClient::new(&undeclared.base_url, roomy, None).unwrap(),
+        "alpha-token",
+    )
+    .await;
+    assert!(
+        matches!(
+            outcome,
+            Err(AppError::PriceSource {
+                kind: PriceFailureKind::Malformed,
+                ..
+            })
+        ),
+        "{outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn category_failures_map_to_price_failure_kinds() {
+    let oversized = format!("{{\"categories\":[\"{}\"]}}", "M".repeat(300 * 1024));
+    let server = MockServer::start(vec![
+        MockResponse::json(404, "{\"error\":\"coin not found\"}"),
+        MockResponse::json(500, "{}"),
+        MockResponse::json(200, "{\"categories\":7}"),
+        MockResponse::json(200, oversized),
+        MockResponse::json(429, "{}").header("Retry-After", "5"),
+    ])
+    .await;
+    let coingecko = client(&server, None);
+    let mut kinds = Vec::new();
+    for _ in 0..6 {
+        match CategorySource::coin_categories(&coingecko, "alpha-token").await {
+            Err(AppError::PriceSource { kind, .. }) => kinds.push(kind),
+            other => panic!("seharusnya gagal: {other:?}"),
+        }
+    }
+
+    assert_eq!(
+        kinds,
+        vec![
+            PriceFailureKind::Status(404),
+            PriceFailureKind::Status(500),
+            PriceFailureKind::Malformed,
+            PriceFailureKind::Malformed,
+            PriceFailureKind::RateLimited,
+            PriceFailureKind::RateLimited,
+        ]
+    );
+    assert_eq!(server.requests().len(), 5);
+}
+
+#[tokio::test]
+async fn unsafe_category_ids_never_reach_the_network() {
+    let server = MockServer::start(Vec::new()).await;
+    let coingecko = client(&server, None);
+
+    for id in ["../coins/list", "Bitcoin", "bit coin", "", "a/b", "x?y=1"] {
+        assert!(
+            matches!(
+                coingecko.fetch_coin_categories(id).await,
+                Err(PriceFetchError::InvalidCoinId(_))
+            ),
+            "{id:?}"
+        );
+        assert!(
+            matches!(
+                CategorySource::coin_categories(&coingecko, id).await,
+                Err(AppError::PriceSource {
+                    kind: PriceFailureKind::Other,
+                    ..
+                })
+            ),
+            "{id:?}"
+        );
+    }
     assert!(server.requests().is_empty());
 }
