@@ -339,6 +339,27 @@ impl std::fmt::Debug for Settings {
     }
 }
 
+pub fn validate_target_allocation(targets: &BTreeMap<String, Decimal>) -> Result<(), AppError> {
+    let invalid = |reason: String| Err(AppError::InvalidSettings(reason));
+    if targets.len() > MAX_TARGET_ALLOCATION_ENTRIES {
+        return invalid(format!(
+            "target alokasi maksimal {MAX_TARGET_ALLOCATION_ENTRIES} aset"
+        ));
+    }
+    let mut target_total = Decimal::ZERO;
+    for (asset, weight) in targets {
+        validate_asset_symbol(asset).or_else(|error| invalid(error.to_string()))?;
+        if *weight < Decimal::ZERO || *weight > Decimal::ONE {
+            return invalid(format!("target {asset} harus di antara 0 dan 1"));
+        }
+        target_total += *weight;
+    }
+    if target_total > Decimal::ONE {
+        return invalid(format!("total target alokasi {target_total} melebihi 1"));
+    }
+    Ok(())
+}
+
 impl Settings {
     pub fn validate(&self) -> Result<(), AppError> {
         let invalid = |reason: String| Err(AppError::InvalidSettings(reason));
@@ -354,22 +375,7 @@ impl Settings {
         if self.benchmark_asset == USD_CASH_ASSET {
             return invalid("benchmark tidak boleh USDT".to_string());
         }
-        if self.target_allocation.len() > MAX_TARGET_ALLOCATION_ENTRIES {
-            return invalid(format!(
-                "target alokasi maksimal {MAX_TARGET_ALLOCATION_ENTRIES} aset"
-            ));
-        }
-        let mut target_total = Decimal::ZERO;
-        for (asset, weight) in &self.target_allocation {
-            validate_asset_symbol(asset).or_else(|error| invalid(error.to_string()))?;
-            if *weight < Decimal::ZERO || *weight > Decimal::ONE {
-                return invalid(format!("target {asset} harus di antara 0 dan 1"));
-            }
-            target_total += *weight;
-        }
-        if target_total > Decimal::ONE {
-            return invalid(format!("total target alokasi {target_total} melebihi 1"));
-        }
+        validate_target_allocation(&self.target_allocation)?;
         if let Some(target) = &self.backup_target {
             if target.trim().is_empty() || target.len() > MAX_BACKUP_TARGET_BYTES {
                 return invalid(format!(
