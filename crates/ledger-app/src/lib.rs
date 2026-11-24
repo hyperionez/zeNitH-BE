@@ -7,6 +7,8 @@ use ledger_hash::{Hash, HashError};
 use rust_decimal::Decimal;
 use thiserror::Error;
 
+mod backtest;
+mod categories;
 mod in_memory;
 mod market;
 mod query;
@@ -15,18 +17,29 @@ mod system;
 mod use_cases;
 mod valuation;
 
-pub use in_memory::{InMemoryLedgerStore, InMemoryPriceStore, InMemorySettingsStore};
+pub use backtest::{
+    allocation_backtest, AllocationBacktest, BacktestPoint, BacktestWindow, BACKTEST_BASE_INDEX,
+    BACKTEST_INDEX_DECIMAL_PLACES,
+};
+pub use categories::{
+    asset_categories, classify_coin_categories, refresh_categories, AssetCategory, CategoryOutcome,
+    CategoryRefresh, CategoryRefreshReport, CategorySource, CategoryStore, FetchedCategory,
+    StoredCategory, CATEGORY_STALE_AFTER_DAYS, MAX_CATEGORY_LOOKUPS_PER_REFRESH,
+};
+pub use in_memory::{
+    InMemoryCategoryStore, InMemoryLedgerStore, InMemoryPriceStore, InMemorySettingsStore,
+};
 pub use market::{
     clip_untrusted, daily_close_hour, day_start, hour_floor, is_hour_aligned,
-    validate_asset_symbol, validate_coin_id, validate_source_name, CoinCandidate, CoinDirectory,
-    FallbackPriceSource, HourRange, HourlyClose, PriceFailureKind, PriceInterval, PriceLookup,
-    PricePoint, PriceSource, PriceStore, Settings, SettingsStore, SourcedCloses, BACKFILL_DAYS,
-    DAILY_CLOSE_HOUR, DEFAULT_BENCHMARK_ASSET, MAX_ASSET_SYMBOL_BYTES, MAX_BACKUP_INTERVAL_HOURS,
-    MAX_BACKUP_TARGET_BYTES, MAX_COIN_CANDIDATES, MAX_COIN_ID_BYTES, MAX_COIN_ID_ENTRIES,
-    MAX_CONCURRENT_PRICE_FETCHES, MAX_GAP_RANGES_PER_REFRESH, MAX_PREVIEW_DAYS,
-    MAX_PRICE_JUMP_RATIO, MAX_SOURCE_NAME_BYTES, MAX_TARGET_ALLOCATION_ENTRIES,
-    MAX_UNTRUSTED_TEXT_CHARS, PRICE_CEILING, PRICE_DECIMAL_PLACES, PRICE_JUMP_RETRY_DELAY,
-    SETTINGS_RATE_DECIMAL_PLACES, STALE_AFTER_HOURS, USD_CASH_ASSET,
+    validate_asset_symbol, validate_coin_id, validate_source_name, validate_target_allocation,
+    CoinCandidate, CoinDirectory, FallbackPriceSource, HourRange, HourlyClose, PriceFailureKind,
+    PriceInterval, PriceLookup, PricePoint, PriceSource, PriceStore, Settings, SettingsStore,
+    SourcedCloses, BACKFILL_DAYS, DAILY_CLOSE_HOUR, DEFAULT_BENCHMARK_ASSET,
+    MAX_ASSET_SYMBOL_BYTES, MAX_BACKUP_INTERVAL_HOURS, MAX_BACKUP_TARGET_BYTES,
+    MAX_COIN_CANDIDATES, MAX_COIN_ID_BYTES, MAX_COIN_ID_ENTRIES, MAX_CONCURRENT_PRICE_FETCHES,
+    MAX_GAP_RANGES_PER_REFRESH, MAX_PREVIEW_DAYS, MAX_PRICE_JUMP_RATIO, MAX_SOURCE_NAME_BYTES,
+    MAX_TARGET_ALLOCATION_ENTRIES, MAX_UNTRUSTED_TEXT_CHARS, PRICE_CEILING, PRICE_DECIMAL_PLACES,
+    PRICE_JUMP_RETRY_DELAY, SETTINGS_RATE_DECIMAL_PLACES, STALE_AFTER_HOURS, USD_CASH_ASSET,
 };
 pub use query::{
     EventFilter, EventPage, EventPreview, EventView, LedgerSummary, PageRequest, PageSize,
@@ -45,7 +58,7 @@ pub use use_cases::{
 pub use valuation::{
     accept_price_jump, allocation_drift, coin_id_candidates, load_settings, preview_source_closes,
     price_series, refresh_prices, update_settings, valuation, AllocationDrift, AssetRefresh,
-    HoldingValuation, PriceRefreshReport, RefreshOutcome, Valuation,
+    HoldingValuation, PriceRefreshReport, RefreshOutcome, Valuation, DUST_VALUE_USD,
 };
 
 pub const MANUAL_SOURCE: &str = "manual";
