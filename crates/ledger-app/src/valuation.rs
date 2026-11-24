@@ -18,6 +18,8 @@ use crate::{AppError, Clock, LedgerStore, Sleeper, StoredEvent};
 
 const PRICE_JUMP_RETRIES: u32 = 2;
 
+pub const DUST_VALUE_USD: Decimal = Decimal::ONE;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefreshOutcome {
     Stored {
@@ -45,16 +47,20 @@ pub enum RefreshOutcome {
 
 impl RefreshOutcome {
     fn failed(error: &AppError) -> Self {
-        let kind = match error {
-            AppError::PriceSource { kind, .. } => *kind,
-            AppError::Store(_) => PriceFailureKind::Store,
-            _ => PriceFailureKind::Other,
-        };
+        let kind = failure_kind(error);
         Self::Failed {
             kind,
             retryable: kind.is_retryable(),
             detail: error.to_string(),
         }
+    }
+}
+
+pub(crate) fn failure_kind(error: &AppError) -> PriceFailureKind {
+    match error {
+        AppError::PriceSource { kind, .. } => *kind,
+        AppError::Store(_) => PriceFailureKind::Store,
+        _ => PriceFailureKind::Other,
     }
 }
 
@@ -443,6 +449,8 @@ pub struct Valuation {
     pub total_value: Option<Decimal>,
     pub unpriced_assets: Vec<String>,
     pub is_partial: bool,
+    pub dust_count: u32,
+    pub dust_value: Decimal,
 }
 
 pub(crate) fn round_usd(value: Decimal) -> Decimal {
@@ -519,6 +527,8 @@ pub(crate) fn value_state(
         total_value,
         unpriced_assets,
         is_partial,
+        dust_count: 0,
+        dust_value: Decimal::ZERO,
     })
 }
 
@@ -558,7 +568,25 @@ pub async fn valuation(
 ) -> Result<Valuation, AppError> {
     let state = ledger_state(&ledger.load_all().await?)?;
     let latest = latest_closes(prices, &state).await?;
-    value_state(&state, &latest, clock.now())
+    let mut valued = value_state(&state, &latest, clock.now())?;
+    let (listed, dust): (Vec<HoldingValuation>, Vec<HoldingValuation>) = valued
+        .holdings
+        .into_iter()
+        .partition(|holding| holding.value.is_none_or(|value| value >= DUST_VALUE_USD));
+    valued.holdings = listed;
+    valued.dust_count = u32::try_from(dust.len()).unwrap_or(u32::MAX);
+    for value in dust.iter().filter_map(|holding| holding.value) {
+        valued.dust_value = add_usd(valued.dust_value, value)?;
+    }
+    valued.dust_value = round_usd(valued.dust_value);
+    valued.holdings.sort_by(|left, right| {
+        left.value
+            .is_none()
+            .cmp(&right.value.is_none())
+            .then_with(|| right.weight.cmp(&left.weight))
+            .then_with(|| left.asset.cmp(&right.asset))
+    });
+    Ok(valued)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
