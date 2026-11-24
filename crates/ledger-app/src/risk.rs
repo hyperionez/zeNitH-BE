@@ -353,7 +353,7 @@ fn benchmark_metrics(
     })
 }
 
-fn window_days(through_day: NaiveDate, days: i64) -> Vec<NaiveDate> {
+pub(crate) fn window_days(through_day: NaiveDate, days: i64) -> Vec<NaiveDate> {
     (0..days)
         .rev()
         .map(|offset| through_day - Duration::days(offset))
