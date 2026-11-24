@@ -7,9 +7,10 @@ use ledger_core::Event;
 use ledger_hash::HASH_VERSION;
 use rust_decimal::Decimal;
 
+use crate::categories::{AssetCategory, CategoryStore, FetchedCategory, StoredCategory};
 use crate::market::{
-    HourRange, HourlyClose, PriceInterval, PricePoint, PriceStore, Settings, SettingsStore,
-    DAILY_CLOSE_HOUR,
+    validate_asset_symbol, HourRange, HourlyClose, PriceInterval, PricePoint, PriceStore, Settings,
+    SettingsStore, DAILY_CLOSE_HOUR,
 };
 use crate::{
     AppError, EventFilter, EventPage, EventView, ExportedEvent, LedgerExport, LedgerReader,
@@ -249,6 +250,61 @@ impl SettingsStore for InMemorySettingsStore {
             .lock()
             .map_err(|error| AppError::Store(error.to_string()))?;
         *stored = settings.clone();
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct InMemoryCategoryStore {
+    categories: Mutex<BTreeMap<String, StoredCategory>>,
+}
+
+impl InMemoryCategoryStore {
+    fn locked(&self) -> Result<MutexGuard<'_, BTreeMap<String, StoredCategory>>, AppError> {
+        self.categories
+            .lock()
+            .map_err(|error| AppError::Store(error.to_string()))
+    }
+}
+
+impl CategoryStore for InMemoryCategoryStore {
+    async fn load_categories(&self) -> Result<BTreeMap<String, StoredCategory>, AppError> {
+        Ok(self.locked()?.clone())
+    }
+
+    async fn upsert_category(
+        &self,
+        asset: &str,
+        category: AssetCategory,
+        fetched_at: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        validate_asset_symbol(asset)?;
+        self.locked()?.insert(
+            asset.to_string(),
+            StoredCategory {
+                fetched: Some(FetchedCategory {
+                    category,
+                    fetched_at,
+                }),
+                attempted_at: fetched_at,
+            },
+        );
+        Ok(())
+    }
+
+    async fn record_failed_attempt(
+        &self,
+        asset: &str,
+        attempted_at: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        validate_asset_symbol(asset)?;
+        self.locked()?
+            .entry(asset.to_string())
+            .and_modify(|stored| stored.attempted_at = attempted_at)
+            .or_insert(StoredCategory {
+                fetched: None,
+                attempted_at,
+            });
         Ok(())
     }
 }
