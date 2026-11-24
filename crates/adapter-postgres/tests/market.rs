@@ -6,11 +6,11 @@ use adapter_postgres::PostgresLedgerStore;
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use ledger_app::{
     accept_price_jump, hour_floor, record_event, refresh_prices, risk_report, update_settings,
-    valuation, AppError, Clock, EventDraft, HourRange, HourlyClose, InMemoryLedgerStore,
-    InMemoryPriceStore, InMemorySettingsStore, LedgerStore, PriceInterval, PriceLookup,
-    PriceRefreshReport, PriceSource, PriceStore, RefreshOutcome, RiskWindow, SaltSource, Settings,
-    SettingsStore, Sleeper, SourcedCloses, BACKFILL_DAYS, MAX_COIN_ID_BYTES, MAX_COIN_ID_ENTRIES,
-    MAX_TARGET_ALLOCATION_ENTRIES,
+    valuation, AppError, AssetCategory, CategoryStore, Clock, EventDraft, HourRange, HourlyClose,
+    InMemoryLedgerStore, InMemoryPriceStore, InMemorySettingsStore, LedgerStore, PriceInterval,
+    PriceLookup, PriceRefreshReport, PriceSource, PriceStore, RefreshOutcome, RiskWindow,
+    SaltSource, Settings, SettingsStore, Sleeper, SourcedCloses, BACKFILL_DAYS, MAX_COIN_ID_BYTES,
+    MAX_COIN_ID_ENTRIES, MAX_TARGET_ALLOCATION_ENTRIES,
 };
 use ledger_core::EventType;
 use ledger_hash::Hash;
@@ -1023,6 +1023,11 @@ async fn assert_runtime_privileges(runtime_pool: &PgPool) {
         "DROP TABLE prices_1h",
         "DELETE FROM settings",
         "TRUNCATE settings",
+        "UPDATE asset_categories SET asset = 'ZZZ'",
+        "DELETE FROM asset_categories",
+        "TRUNCATE asset_categories",
+        "DROP TABLE asset_categories",
+        "ALTER TABLE asset_categories DROP CONSTRAINT asset_categories_category_check",
         "ALTER TABLE settings DROP CONSTRAINT settings_risk_free_rate_check",
         "UPDATE events SET note = 'diubah' WHERE seq = 1",
         "DELETE FROM events WHERE seq = 1",
@@ -1105,6 +1110,28 @@ async fn exercise_runtime_prices_and_settings(
         edited
     );
     seeded_ledger(&store).await;
+    for category in [AssetCategory::Other, AssetCategory::Meme] {
+        store
+            .upsert_category("AAA", category, hour(5, 0))
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
+    for asset in ["AAA", "BBB"] {
+        store
+            .record_failed_attempt(asset, hour(6, 0))
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
+    let categories = store
+        .load_categories()
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        categories["AAA"].fetched.map(|fetched| fetched.category),
+        Some(AssetCategory::Meme)
+    );
+    assert_eq!(categories["AAA"].attempted_at, hour(6, 0));
+    assert_eq!(categories["BBB"].fetched, None);
 
     assert_runtime_privileges(&runtime_pool).await;
 
