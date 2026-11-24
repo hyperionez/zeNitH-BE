@@ -441,7 +441,7 @@ async fn valuation_weights_drift_and_unrealized_pnl() {
     assert_eq!(
         order,
         vec!["AAA", "BBB"],
-        "holdings urut naik menurut simbol"
+        "holdings urut turun menurut bobot"
     );
     let aaa = &valued.holdings[0];
     assert_eq!(aaa.priced_at, Some(at(2, 6, 0, 0)));
@@ -1217,5 +1217,194 @@ async fn sharpe_uses_an_annual_risk_free_rate_divided_into_daily_steps() {
     assert!(
         ((sharpe - expected) / expected).abs() < 1e-12,
         "{sharpe} vs {expected}"
+    );
+}
+
+async fn dust_ledger(extra: Vec<EventDraft>) -> (InMemoryLedgerStore, InMemoryPriceStore) {
+    let mut drafts = vec![
+        cash(EventType::Deposit, "1000", noon(1)),
+        trade(EventType::Buy, "CCC", "2", "50", "0", noon(1)),
+        trade(EventType::Buy, "AAA", "1", "100", "0", noon(1)),
+        trade(EventType::Buy, "DST", "1", "0.5", "0", noon(1)),
+        trade(EventType::Buy, "ONE", "1", "1", "0", noon(1)),
+        trade(EventType::Buy, "BBB", "1", "100", "0", noon(1)),
+    ];
+    drafts.extend(extra);
+    let prices = InMemoryPriceStore::default();
+    for (asset, close) in [
+        ("AAA", "300"),
+        ("BBB", "100"),
+        ("CCC", "50"),
+        ("DST", "0.99999999"),
+        ("ONE", "1"),
+    ] {
+        prices
+            .insert_closes(
+                asset,
+                "binance",
+                &[HourlyClose {
+                    hour_start: at(27, 23, 0, 0),
+                    close: decimal(close),
+                }],
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{error:?}"));
+    }
+    (ledger_with(drafts).await, prices)
+}
+
+fn listed_assets(valued: &ledger_app::Valuation) -> Vec<&str> {
+    valued
+        .holdings
+        .iter()
+        .map(|holding| holding.asset.as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn dust_holdings_leave_the_list_but_still_count_in_the_totals() {
+    let (ledger, prices) = dust_ledger(Vec::new()).await;
+
+    let valued = valuation(&ledger, &prices, &valuation_clock())
+        .await
+        .unwrap();
+
+    assert_eq!(ledger_app::DUST_VALUE_USD, Decimal::ONE);
+    assert_eq!(listed_assets(&valued), vec!["AAA", "BBB", "CCC", "ONE"]);
+    assert_eq!(valued.cash, decimal("698.5"));
+    let total = decimal("698.5")
+        + decimal("300")
+        + decimal("100")
+        + decimal("100")
+        + decimal("0.99999999")
+        + decimal("1");
+    assert_eq!(valued.priced_value, total);
+    assert_eq!(valued.total_value, Some(total));
+    assert!(!valued.is_partial);
+    assert_eq!(valued.cash_weight, Some(decimal("698.5") / total));
+    assert_eq!(valued.holdings[0].weight, Some(decimal("300") / total));
+    let one = valued.holdings.last().unwrap();
+    assert_eq!(one.value, Some(Decimal::ONE));
+    assert_eq!(one.weight, Some(Decimal::ONE / total));
+    let listed_weight = valued.cash_weight.unwrap()
+        + valued
+            .holdings
+            .iter()
+            .map(|holding| holding.weight.unwrap())
+            .sum::<Decimal>();
+    assert!(
+        (Decimal::ONE - listed_weight - decimal("0.99999999") / total).abs() < decimal("1e-20")
+    );
+    assert_eq!(valued.dust_count, 1);
+    assert_eq!(valued.dust_value, decimal("0.99999999"));
+    assert_eq!(
+        valued.cash + listed_value(&valued) + valued.dust_value,
+        valued.total_value.unwrap()
+    );
+}
+
+fn listed_value(valued: &ledger_app::Valuation) -> Decimal {
+    valued
+        .holdings
+        .iter()
+        .filter_map(|holding| holding.value)
+        .sum()
+}
+
+#[tokio::test]
+async fn dust_count_and_value_reconcile_a_partial_valuation() {
+    let (ledger, prices) = dust_ledger(vec![
+        trade(EventType::Buy, "DS2", "3", "0.1", "0", noon(1)),
+        trade(EventType::Buy, "ZZZ", "1", "1", "0", noon(1)),
+    ])
+    .await;
+    prices
+        .insert_closes(
+            "DS2",
+            "binance",
+            &[HourlyClose {
+                hour_start: at(27, 23, 0, 0),
+                close: decimal("0.123456789"),
+            }],
+        )
+        .await
+        .unwrap();
+
+    let valued = valuation(&ledger, &prices, &valuation_clock())
+        .await
+        .unwrap();
+
+    assert!(valued.is_partial);
+    assert_eq!(valued.total_value, None);
+    assert_eq!(valued.dust_count, 2);
+    assert_eq!(
+        valued.dust_value,
+        decimal("0.99999999") + decimal("0.37037037")
+    );
+    assert_eq!(
+        valued.cash + listed_value(&valued) + valued.dust_value,
+        valued.priced_value
+    );
+    assert!(listed_assets(&valued).contains(&"ZZZ"));
+}
+
+#[tokio::test]
+async fn holdings_sort_by_weight_then_symbol_with_unpriced_assets_last() {
+    let (ledger, prices) = dust_ledger(vec![
+        trade(EventType::Buy, "ZZZ", "0.00000001", "1", "0", noon(1)),
+        trade(EventType::Buy, "YYY", "5", "1", "0", noon(1)),
+        trade(EventType::FiatBuy, "USDT", "100", "1", "0", noon(1)),
+    ])
+    .await;
+
+    let valued = valuation(&ledger, &prices, &valuation_clock())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        listed_assets(&valued),
+        vec!["AAA", "BBB", "CCC", "USDT", "ONE", "YYY", "ZZZ"]
+    );
+    assert_eq!(
+        valued.unpriced_assets,
+        vec!["YYY".to_string(), "ZZZ".to_string()]
+    );
+    let zzz = valued.holdings.last().unwrap();
+    assert_eq!(zzz.quantity, decimal("0.00000001"));
+    assert_eq!(zzz.value, None);
+    assert_eq!(zzz.weight, None);
+    assert_eq!(valued.holdings[1].weight, valued.holdings[2].weight);
+    assert_eq!(valued.holdings[2].weight, valued.holdings[3].weight);
+}
+
+#[tokio::test]
+async fn dust_assets_only_show_in_drift_when_they_are_targets() {
+    let (ledger, prices) = dust_ledger(Vec::new()).await;
+    let valued = valuation(&ledger, &prices, &valuation_clock())
+        .await
+        .unwrap();
+
+    let untargeted = allocation_drift(&valued, &BTreeMap::new());
+    assert!(
+        untargeted.iter().all(|row| row.asset != "DST"),
+        "{untargeted:?}"
+    );
+
+    let targets: BTreeMap<String, Decimal> = [
+        ("AAA".to_string(), decimal("0.3")),
+        ("DST".to_string(), decimal("0.1")),
+    ]
+    .into_iter()
+    .collect();
+    let drift = allocation_drift(&valued, &targets);
+    let dust_row = drift.iter().find(|row| row.asset == "DST").unwrap();
+    assert_eq!(
+        dust_row,
+        &AllocationDrift {
+            asset: "DST".to_string(),
+            current_weight: Some(Decimal::ZERO),
+            target_weight: Some(decimal("0.1")),
+            drift: Some(decimal("-0.1")),
+        }
     );
 }
