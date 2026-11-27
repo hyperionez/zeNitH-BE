@@ -1,4 +1,4 @@
-# zeNitH-BE
+<!-- # zeNitH-BE
 
 Backend Rust untuk **zeNitH**, ledger portofolio crypto yang riwayatnya bisa dibuktikan tidak pernah diubah.
 
@@ -158,4 +158,4 @@ DATABASE_URL=postgres://<owner>:<password>@localhost:5432/<db>   cargo run -p le
 
 ## Lisensi
 
-MIT
+MIT -->
