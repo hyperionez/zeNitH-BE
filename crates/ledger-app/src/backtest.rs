@@ -5,7 +5,10 @@ use ledger_core::Event;
 use rust_decimal::{Decimal, RoundingStrategy};
 
 use crate::market::{validate_target_allocation, PriceStore, USD_CASH_ASSET};
-use crate::risk::{daily_time_weighted_returns, window_days, DailyCloses, DailyReturn};
+use crate::performance::{
+    close_as_of, covered_steps, first_needed_day, load_daily_closes, CoveredStep,
+};
+use crate::risk::{first_event_day, window_days, DailyCloses};
 use crate::{AppError, Clock, LedgerStore};
 
 pub const BACKTEST_INDEX_DECIMAL_PLACES: u32 = 8;
@@ -37,9 +40,9 @@ pub struct BacktestPoint {
 pub struct AllocationBacktest {
     pub points: Vec<BacktestPoint>,
     pub partial_days: u32,
+    pub held_at_cost: Vec<String>,
+    pub unpriced_targets: Vec<String>,
 }
-
-type ValuesByDay<'series> = BTreeMap<NaiveDate, &'series DailyReturn>;
 
 fn round_index(index: Decimal) -> Decimal {
     index.round_dp_with_strategy(
@@ -78,27 +81,29 @@ pub async fn allocation_backtest(
         .iter()
         .filter_map(|event| event.asset.clone())
         .chain(weighted.keys().map(|asset| (*asset).to_string()))
-        .filter(|asset| asset != USD_CASH_ASSET)
         .collect();
-    let mut closes = DailyCloses::new();
-    for asset in assets {
-        let positive = prices
-            .daily_closes(&asset, first_day, through_day)
-            .await?
-            .into_iter()
-            .filter(|(_, close)| *close > Decimal::ZERO)
-            .collect();
-        closes.insert(asset, positive);
-    }
-    let series = daily_time_weighted_returns(&events, &closes, through_day)?;
-    let values: ValuesByDay = series.iter().map(|daily| (daily.day, daily)).collect();
+    let earliest_day = first_event_day(&events)?.map_or(first_day, |day| day.min(first_day));
+    let closes =
+        load_daily_closes(prices, assets, first_needed_day(earliest_day), through_day).await?;
+    let steps = covered_steps(&events, &closes, through_day)?;
+    let by_day: BTreeMap<NaiveDate, &CoveredStep> =
+        steps.iter().map(|step| (step.daily.day, step)).collect();
+    let (listed, unpriced): (Vec<&str>, Vec<&str>) = weighted
+        .keys()
+        .partition(|asset| closes.get(**asset).is_some_and(|daily| !daily.is_empty()));
+    let target_ready = |day: &NaiveDate| {
+        (weighted.is_empty() || !listed.is_empty())
+            && listed
+                .iter()
+                .all(|asset| close_as_of(&closes, asset, *day).is_some())
+    };
     let base = days.iter().position(|day| {
-        values.get(day).is_some_and(|daily| {
-            daily
+        by_day.get(day).is_some_and(|step| {
+            step.daily
                 .value
                 .as_ref()
                 .is_ok_and(|value| *value > Decimal::ZERO)
-        }) && closes_on(&weighted, &closes, day).is_some()
+        }) && target_ready(day)
     });
     let mut points: Vec<BacktestPoint> = days
         .iter()
@@ -108,117 +113,109 @@ pub async fn allocation_backtest(
             target_index: None,
         })
         .collect();
-    let Some(base) = base else {
-        return Ok(AllocationBacktest {
-            points,
-            partial_days: 0,
-        });
+    let held_at_cost: BTreeSet<String> = days
+        .iter()
+        .filter_map(|day| by_day.get(day))
+        .flat_map(|step| step.daily.held_at_cost.iter().cloned())
+        .collect();
+    let mut backtest = AllocationBacktest {
+        points: Vec::new(),
+        partial_days: 0,
+        held_at_cost: held_at_cost.into_iter().collect(),
+        unpriced_targets: unpriced.iter().map(|asset| (*asset).to_string()).collect(),
     };
-    let actual = actual_indexes(&values, &days[base..])?;
-    let targeted = target_indexes(&weighted, &closes, &days[base..])?;
-    let mut partial_days = 0;
-    for ((point, actual_index), target_index) in points[base..].iter_mut().zip(actual).zip(targeted)
+    let Some(base) = base else {
+        backtest.points = points;
+        return Ok(backtest);
+    };
+    let actual = actual_indexes(&by_day, &days[base..])?;
+    let targeted = target_indexes(&weighted, &listed, &closes, &days[base..])?;
+    for (((point, actual_index), target_index), day) in points[base..]
+        .iter_mut()
+        .zip(actual)
+        .zip(targeted)
+        .zip(&days[base..])
     {
-        if actual_index.is_none() || target_index.is_none() {
-            partial_days += 1;
+        let holdings_partial = by_day.get(day).is_some_and(|step| {
+            !step.daily.held_at_cost.is_empty() || !step.daily.carried_prices.is_empty()
+        });
+        let target_partial = !unpriced.is_empty()
+            || listed.iter().any(|asset| {
+                close_as_of(&closes, asset, *day).is_some_and(|(close_day, _)| close_day < *day)
+            });
+        if actual_index.is_none() || target_index.is_none() || holdings_partial || target_partial {
+            backtest.partial_days += 1;
         }
         point.actual_index = actual_index;
         point.target_index = target_index;
     }
-    Ok(AllocationBacktest {
-        points,
-        partial_days,
-    })
-}
-
-fn closes_on<'asset>(
-    weighted: &BTreeMap<&'asset str, Decimal>,
-    closes: &DailyCloses,
-    day: &NaiveDate,
-) -> Option<BTreeMap<&'asset str, Decimal>> {
-    weighted
-        .keys()
-        .map(|asset| {
-            closes
-                .get(*asset)
-                .and_then(|daily| daily.get(day))
-                .map(|close| (*asset, *close))
-        })
-        .collect()
+    backtest.points = points;
+    Ok(backtest)
 }
 
 fn actual_indexes(
-    values: &ValuesByDay,
+    by_day: &BTreeMap<NaiveDate, &CoveredStep>,
     days_from_base: &[NaiveDate],
 ) -> Result<Vec<Option<Decimal>>, AppError> {
-    let mut anchor: Option<(Decimal, Decimal)> = None;
-    let mut flow_since_anchor = Some(Decimal::ZERO);
+    let mut index = BACKTEST_BASE_INDEX;
     let mut indexes = Vec::with_capacity(days_from_base.len());
-    for day in days_from_base {
-        let Some(daily) = values.get(day) else {
-            indexes.push(None);
+    for (offset, day) in days_from_base.iter().enumerate() {
+        if offset == 0 {
+            indexes.push(Some(index));
             continue;
-        };
-        flow_since_anchor = flow_since_anchor
-            .zip(daily.flow.as_ref().ok())
-            .and_then(|(pending, flow)| pending.checked_add(*flow));
-        let index = match (anchor, &daily.value, flow_since_anchor) {
-            (None, Ok(_), _) => Some(BACKTEST_BASE_INDEX),
-            (Some((index, previous_value)), Ok(_), Some(_)) if previous_value.is_zero() => {
-                Some(index)
-            }
-            (Some((index, previous_value)), Ok(value), Some(flow)) => Some(
-                value
-                    .checked_sub(flow)
+        }
+        let next = match by_day.get(day).map(|step| (&step.pair, &step.daily.flow)) {
+            Some((Ok(pair), Ok(_))) if pair.before.is_zero() => Some(index),
+            Some((Ok(pair), Ok(flow))) => Some(
+                pair.after
+                    .checked_sub(*flow)
                     .and_then(|grown| index.checked_mul(grown))
-                    .and_then(|scaled| scaled.checked_div(previous_value))
+                    .and_then(|scaled| scaled.checked_div(pair.before))
                     .map(round_index)
                     .ok_or_else(index_overflow)?,
             ),
             _ => None,
         };
-        if let (Some(index), Ok(value)) = (index, &daily.value) {
-            anchor = Some((index, *value));
-            flow_since_anchor = Some(Decimal::ZERO);
+        if let Some(next) = next {
+            index = next;
         }
-        indexes.push(index);
+        indexes.push(next);
     }
     Ok(indexes)
 }
 
 fn target_indexes(
     weighted: &BTreeMap<&str, Decimal>,
+    listed: &[&str],
     closes: &DailyCloses,
     days_from_base: &[NaiveDate],
 ) -> Result<Vec<Option<Decimal>>, AppError> {
-    let mut previous: Option<(Decimal, BTreeMap<&str, Decimal>)> = None;
+    let mut index = BACKTEST_BASE_INDEX;
     let mut indexes = Vec::with_capacity(days_from_base.len());
-    for day in days_from_base {
-        let Some(today) = closes_on(weighted, closes, day) else {
-            indexes.push(None);
-            continue;
-        };
-        let index = match &previous {
-            None => BACKTEST_BASE_INDEX,
-            Some((index, anchor_closes)) => {
-                let mut growth = Decimal::ONE;
-                for (asset, weight) in weighted {
-                    let asset_return = today[asset]
-                        .checked_div(anchor_closes[asset])
-                        .and_then(|ratio| ratio.checked_sub(Decimal::ONE))
-                        .and_then(|change| change.checked_mul(*weight))
-                        .ok_or_else(index_overflow)?;
-                    growth = growth
-                        .checked_add(asset_return)
-                        .ok_or_else(index_overflow)?;
-                }
-                index
-                    .checked_mul(growth)
-                    .map(round_index)
-                    .ok_or_else(index_overflow)?
+    for (offset, day) in days_from_base.iter().enumerate() {
+        if offset > 0 {
+            let mut growth = Decimal::ONE;
+            for asset in listed {
+                let (Some((_, previous)), Some((_, current))) = (
+                    close_as_of(closes, asset, *day - Duration::days(1)),
+                    close_as_of(closes, asset, *day),
+                ) else {
+                    continue;
+                };
+                let asset_return = current
+                    .checked_div(previous)
+                    .and_then(|ratio| ratio.checked_sub(Decimal::ONE))
+                    .and_then(|change| change.checked_mul(weighted[asset]))
+                    .ok_or_else(index_overflow)?;
+                growth = growth
+                    .checked_add(asset_return)
+                    .ok_or_else(index_overflow)?;
             }
-        };
-        previous = Some((index, today));
+            index = index
+                .checked_mul(growth)
+                .map(round_index)
+                .ok_or_else(index_overflow)?;
+        }
         indexes.push(Some(index));
     }
     Ok(indexes)

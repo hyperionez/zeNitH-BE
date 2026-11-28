@@ -6,7 +6,10 @@ use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 
 use crate::market::{PriceStore, SettingsStore, USD_CASH_ASSET};
-use crate::valuation::{held_assets, holding_value, latest_closes, ledger_state, value_state};
+use crate::performance::{
+    covered_daily_returns, first_needed_day, load_daily_closes, CoveredDailyReturn,
+};
+use crate::valuation::{latest_closes, ledger_state, value_state};
 use crate::{AppError, Clock, LedgerStore};
 
 pub type DailyCloses = BTreeMap<String, BTreeMap<NaiveDate, Decimal>>;
@@ -21,17 +24,8 @@ pub enum Undefined {
     ReplayFailed(String),
     ArithmeticOverflow,
     Gap { day: NaiveDate },
-    UnpricedHoldings(Vec<String>),
     EmptyPortfolio,
     NotComputable,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DailyReturn {
-    pub day: NaiveDate,
-    pub value: Result<Decimal, Undefined>,
-    pub flow: Result<Decimal, Undefined>,
-    pub daily_return: Result<Decimal, Undefined>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -114,9 +108,22 @@ pub struct WeightedAsset {
     pub risk_contribution: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExclusionReason {
+    Unpriced,
+    ShortHistory { days: usize },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExcludedAsset {
+    pub asset: String,
+    pub reason: ExclusionReason,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForwardRisk {
     pub first_day: NaiveDate,
+    pub excluded_assets: Vec<ExcludedAsset>,
     pub assets: Vec<WeightedAsset>,
     pub metrics: PerformanceMetrics,
     pub benchmark: Result<BenchmarkMetrics, Undefined>,
@@ -128,7 +135,8 @@ pub struct ForwardRisk {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoricalRisk {
-    pub daily_returns: Vec<DailyReturn>,
+    pub daily_returns: Vec<CoveredDailyReturn>,
+    pub partial_days: usize,
     pub metrics: Result<PerformanceMetrics, Undefined>,
     pub equity_curve: Vec<EquityPoint>,
     pub benchmark: Result<BenchmarkMetrics, Undefined>,
@@ -144,7 +152,7 @@ pub struct RiskReport {
     pub historical: HistoricalRisk,
 }
 
-fn effective_events(events: &[Event]) -> Result<Vec<(NaiveDate, Event)>, AppError> {
+pub(crate) fn effective_events(events: &[Event]) -> Result<Vec<(NaiveDate, Event)>, AppError> {
     let reversed: HashSet<u64> = events
         .iter()
         .filter_map(|event| event.reverses_seq)
@@ -161,13 +169,20 @@ fn effective_events(events: &[Event]) -> Result<Vec<(NaiveDate, Event)>, AppErro
         .collect()
 }
 
-fn replay_through(
+pub(crate) fn replay_through(
     dated_events: &[(NaiveDate, Event)],
     day: NaiveDate,
 ) -> Result<LedgerState, Undefined> {
+    replay_where(dated_events, |(event_day, _)| *event_day <= day)
+}
+
+pub(crate) fn replay_where(
+    dated_events: &[(NaiveDate, Event)],
+    include: impl Fn(&(NaiveDate, Event)) -> bool,
+) -> Result<LedgerState, Undefined> {
     let events: Vec<Event> = dated_events
         .iter()
-        .filter(|(event_day, _)| *event_day <= day)
+        .filter(|dated| include(dated))
         .zip(1_u64..)
         .map(|((_, event), seq)| Event {
             seq,
@@ -177,109 +192,8 @@ fn replay_through(
     replay(&events).map_err(|error| Undefined::ReplayFailed(error.to_string()))
 }
 
-fn value_on(
-    state: &LedgerState,
-    closes: &DailyCloses,
-    day: NaiveDate,
-) -> Result<Decimal, Undefined> {
-    let mut value = state.cash;
-    for (asset, position) in held_assets(state) {
-        let price = if asset == USD_CASH_ASSET {
-            Decimal::ONE
-        } else {
-            *closes
-                .get(asset)
-                .and_then(|daily| daily.get(&day))
-                .ok_or_else(|| Undefined::MissingPrice {
-                    asset: asset.clone(),
-                    day,
-                })?
-        };
-        let position_value =
-            holding_value(position.quantity, price).map_err(|_| Undefined::ArithmeticOverflow)?;
-        value = value
-            .checked_add(position_value)
-            .ok_or(Undefined::ArithmeticOverflow)?;
-    }
-    Ok(value)
-}
-
 pub fn first_event_day(events: &[Event]) -> Result<Option<NaiveDate>, AppError> {
     Ok(effective_events(events)?.iter().map(|(day, _)| *day).min())
-}
-
-pub fn daily_time_weighted_returns(
-    events: &[Event],
-    closes: &DailyCloses,
-    through_day: NaiveDate,
-) -> Result<Vec<DailyReturn>, AppError> {
-    let dated_events = effective_events(events)?;
-    let Some(first_day) = dated_events.iter().map(|(day, _)| *day).min() else {
-        return Ok(Vec::new());
-    };
-    let mut series = Vec::new();
-    let mut previous_state: Result<LedgerState, Undefined> = Ok(LedgerState::default());
-    let mut previous_value: Result<Decimal, Undefined> = Ok(Decimal::ZERO);
-    let mut previous_count = 0;
-    let mut day = first_day;
-    while day <= through_day {
-        let count = dated_events
-            .iter()
-            .filter(|(event_day, _)| *event_day <= day)
-            .count();
-        let state = if count == previous_count {
-            previous_state.clone()
-        } else {
-            replay_through(&dated_events, day)
-        };
-        let value = state
-            .as_ref()
-            .map_err(Clone::clone)
-            .and_then(|state| value_on(state, closes, day));
-        let flow = match (&state, &previous_state) {
-            (Ok(today), Ok(yesterday)) => today
-                .capital
-                .checked_sub(yesterday.capital)
-                .ok_or(Undefined::ArithmeticOverflow),
-            (Err(error), _) | (_, Err(error)) => Err(error.clone()),
-        };
-        let daily_return = if day == first_day {
-            Err(Undefined::FirstDay)
-        } else {
-            time_weighted_return(&value, &flow, &previous_value)
-        };
-        series.push(DailyReturn {
-            day,
-            value: value.clone(),
-            flow,
-            daily_return,
-        });
-        previous_state = state;
-        previous_value = value;
-        previous_count = count;
-        day += Duration::days(1);
-    }
-    Ok(series)
-}
-
-fn time_weighted_return(
-    value: &Result<Decimal, Undefined>,
-    flow: &Result<Decimal, Undefined>,
-    previous_value: &Result<Decimal, Undefined>,
-) -> Result<Decimal, Undefined> {
-    let value = value.clone()?;
-    let flow = flow.clone()?;
-    let previous_value = previous_value
-        .clone()
-        .map_err(|_| Undefined::PriorDayUndefined)?;
-    if previous_value.is_zero() {
-        return Err(Undefined::ZeroPriorValue);
-    }
-    value
-        .checked_sub(flow)
-        .and_then(|grown| grown.checked_div(previous_value))
-        .and_then(|ratio| ratio.checked_sub(Decimal::ONE))
-        .ok_or(Undefined::ArithmeticOverflow)
 }
 
 pub fn asset_daily_returns(
@@ -361,13 +275,13 @@ pub(crate) fn window_days(through_day: NaiveDate, days: i64) -> Vec<NaiveDate> {
 }
 
 fn historical_risk(
-    daily_returns: Vec<DailyReturn>,
+    daily_returns: Vec<CoveredDailyReturn>,
     window: RiskWindow,
     closes: &DailyCloses,
     benchmark_asset: &str,
     risk_free_rate: Result<f64, Undefined>,
 ) -> HistoricalRisk {
-    let in_window: Vec<&DailyReturn> = match window.days() {
+    let in_window: Vec<&CoveredDailyReturn> = match window.days() {
         Some(days) => daily_returns
             .iter()
             .rev()
@@ -376,6 +290,7 @@ fn historical_risk(
             .collect(),
         None => daily_returns.iter().collect(),
     };
+    let partial_days = in_window.iter().filter(|daily| daily.is_partial()).count();
     let defined: Result<Vec<(NaiveDate, Decimal)>, Undefined> = in_window
         .iter()
         .skip_while(|daily| daily.daily_return.is_err())
@@ -419,6 +334,7 @@ fn historical_risk(
     };
     HistoricalRisk {
         daily_returns,
+        partial_days,
         metrics,
         equity_curve,
         benchmark,
@@ -432,27 +348,43 @@ fn forward_risk(
     benchmark_asset: &str,
     risk_free_rate: f64,
 ) -> Result<ForwardRisk, Undefined> {
-    if !valuation.unpriced_assets.is_empty() {
-        return Err(Undefined::UnpricedHoldings(
-            valuation.unpriced_assets.clone(),
-        ));
-    }
-    if valuation
-        .total_value
-        .is_none_or(|total| total <= Decimal::ZERO)
-    {
+    if valuation.priced_value <= Decimal::ZERO {
         return Err(Undefined::EmptyPortfolio);
     }
     let first_day = *days.first().ok_or(Undefined::NotComputable)?;
+    let last_day = *days.last().ok_or(Undefined::NotComputable)?;
+    let mut excluded_assets: Vec<ExcludedAsset> = valuation
+        .unpriced_assets
+        .iter()
+        .map(|asset| ExcludedAsset {
+            asset: asset.clone(),
+            reason: ExclusionReason::Unpriced,
+        })
+        .collect();
     let mut weighted = vec![(
         USD_CASH_ASSET.to_string(),
         valuation.cash_weight.unwrap_or(Decimal::ZERO),
         vec![Decimal::ZERO; days.len()],
     )];
     for holding in &valuation.holdings {
+        if holding.value.is_none() {
+            continue;
+        }
         let weight = holding.weight.ok_or(Undefined::NotComputable)?;
         if holding.asset == USD_CASH_ASSET {
             weighted[0].1 += weight;
+            continue;
+        }
+        let history = closes.get(&holding.asset).map_or(0, |daily| {
+            daily
+                .range(first_day - Duration::days(1)..=last_day)
+                .count()
+        });
+        if history <= days.len() {
+            excluded_assets.push(ExcludedAsset {
+                asset: holding.asset.clone(),
+                reason: ExclusionReason::ShortHistory { days: history },
+            });
             continue;
         }
         weighted.push((
@@ -460,6 +392,20 @@ fn forward_risk(
             weight,
             asset_daily_returns(closes, &holding.asset, days)?,
         ));
+    }
+    let kept_weight: Decimal = weighted.iter().map(|(_, weight, _)| *weight).sum();
+    if kept_weight <= Decimal::ZERO {
+        return Err(Undefined::EmptyPortfolio);
+    }
+    if excluded_assets
+        .iter()
+        .any(|excluded| excluded.reason != ExclusionReason::Unpriced)
+    {
+        for (_, weight, _) in &mut weighted {
+            *weight = weight
+                .checked_div(kept_weight)
+                .ok_or(Undefined::ArithmeticOverflow)?;
+        }
     }
     let asset_returns = weighted
         .iter()
@@ -475,6 +421,7 @@ fn forward_risk(
     let contributions = analytics::risk_contributions(&asset_returns, &weights);
     Ok(ForwardRisk {
         first_day,
+        excluded_assets,
         assets: weighted
             .iter()
             .enumerate()
@@ -515,30 +462,23 @@ pub async fn risk_report(
         through_day,
         window.days().unwrap_or(RiskWindow::FORWARD_FALLBACK_DAYS),
     );
-    let first_needed_day = first_event_day(&events)?
+    let first_day = first_event_day(&events)?
+        .map(first_needed_day)
         .into_iter()
-        .chain(forward_days.first().copied())
+        .chain(forward_days.first().map(|day| *day - Duration::days(1)))
         .min()
-        .unwrap_or(through_day)
-        - Duration::days(1);
+        .unwrap_or(through_day);
     let assets: BTreeSet<String> = events
         .iter()
         .filter_map(|event| event.asset.clone())
         .chain([settings.benchmark_asset.clone()])
-        .filter(|asset| asset != USD_CASH_ASSET)
         .collect();
-    let mut closes = DailyCloses::new();
-    for asset in assets {
-        let daily = prices
-            .daily_closes(&asset, first_needed_day, through_day)
-            .await?;
-        closes.insert(asset, daily);
-    }
+    let closes = load_daily_closes(prices, assets, first_day, through_day).await?;
     let risk_free_rate = settings
         .risk_free_rate
         .to_f64()
         .ok_or(Undefined::NotComputable);
-    let daily_returns = daily_time_weighted_returns(&events, &closes, through_day)?;
+    let daily_returns = covered_daily_returns(&events, &closes, through_day)?;
     let forward = risk_free_rate.clone().and_then(|risk_free_rate| {
         forward_risk(
             &valuation,

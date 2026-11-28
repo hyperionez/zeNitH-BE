@@ -452,7 +452,7 @@ async fn an_emptied_and_refunded_portfolio_holds_its_index_then_continues() {
 }
 
 #[tokio::test]
-async fn a_missing_close_leaves_a_gap_and_the_chain_continues_from_the_last_known_close() {
+async fn a_missing_close_carries_the_previous_close_and_counts_as_a_partial_day() {
     let ledger = ledger_with(vec![
         deposit("1000", june(1)),
         buy("BBB", "10", "50", june(1)),
@@ -481,16 +481,18 @@ async fn a_missing_close_leaves_a_gap_and_the_chain_continues_from_the_last_know
         tail(&backtest, 4),
         &[
             point(june(24), Some("100"), Some("100")),
-            point(june(25), None, None),
-            point(june(26), Some("110"), Some("120.5")),
-            point(june(27), Some("110"), Some("120.5")),
+            point(june(25), Some("100"), Some("105")),
+            point(june(26), Some("110"), Some("120.75")),
+            point(june(27), Some("110"), Some("120.75")),
         ]
     );
     assert_eq!(backtest.partial_days, 1);
+    assert!(backtest.held_at_cost.is_empty());
+    assert!(backtest.unpriced_targets.is_empty());
 }
 
 #[tokio::test]
-async fn a_zero_close_is_a_gap_and_not_a_price() {
+async fn a_zero_close_is_ignored_and_the_previous_close_carries() {
     let ledger = ledger_with(vec![
         deposit("1000", june(1)),
         buy("AAA", "10", "50", june(1)),
@@ -517,12 +519,108 @@ async fn a_zero_close_is_a_gap_and_not_a_price() {
         tail(&backtest, 4),
         &[
             point(june(24), Some("100"), Some("100")),
-            point(june(25), None, None),
-            point(june(26), None, None),
+            point(june(25), Some("100"), Some("100")),
+            point(june(26), Some("100"), Some("100")),
             point(june(27), Some("110"), Some("120")),
         ]
     );
     assert_eq!(backtest.partial_days, 2);
+}
+
+#[tokio::test]
+async fn held_assets_without_any_close_are_valued_at_cost_instead_of_blanking_the_chart() {
+    let ledger = ledger_with(vec![
+        deposit("1000", june(1)),
+        buy("AAA", "5", "100", june(1)),
+        buy("NOPE", "2", "50", june(1)),
+    ])
+    .await;
+    let prices = InMemoryPriceStore::default();
+    seed(&prices, "AAA", "100", &[(27, Some("120"))]).await;
+
+    let backtest = run(
+        &ledger,
+        &prices,
+        &targets(&[("AAA", "0.5")]),
+        BacktestWindow::Days90,
+    )
+    .await;
+
+    assert_blank_before(&backtest, june(1));
+    assert_eq!(
+        tail(&backtest, 1),
+        &[point(june(27), Some("110"), Some("110"))]
+    );
+    assert_eq!(backtest.held_at_cost, vec!["NOPE".to_string()]);
+    assert_eq!(backtest.partial_days, 27);
+}
+
+#[tokio::test]
+async fn targets_without_any_close_are_held_flat_and_reported() {
+    let ledger = ledger_with(vec![
+        deposit("1000", june(1)),
+        buy("AAA", "5", "100", june(1)),
+    ])
+    .await;
+    let prices = InMemoryPriceStore::default();
+    seed(&prices, "AAA", "100", &[(27, Some("120"))]).await;
+
+    let backtest = run(
+        &ledger,
+        &prices,
+        &targets(&[("AAA", "0.5"), ("LIT", "0.3")]),
+        BacktestWindow::Days90,
+    )
+    .await;
+
+    assert_blank_before(&backtest, june(1));
+    assert_eq!(
+        tail(&backtest, 1),
+        &[point(june(27), Some("110"), Some("110"))]
+    );
+    assert_eq!(backtest.unpriced_targets, vec!["LIT".to_string()]);
+    assert_eq!(backtest.partial_days, 27);
+
+    let only_unpriced = run(
+        &ledger,
+        &prices,
+        &targets(&[("LIT", "1")]),
+        BacktestWindow::Days90,
+    )
+    .await;
+    assert!(only_unpriced
+        .points
+        .iter()
+        .all(|point| point.actual_index.is_none() && point.target_index.is_none()));
+    assert_eq!(only_unpriced.unpriced_targets, vec!["LIT".to_string()]);
+}
+
+#[tokio::test]
+async fn a_holding_that_lists_mid_window_moves_from_cost_to_market_without_a_jump() {
+    let ledger = ledger_with(vec![
+        deposit("1000", june(1)),
+        buy("NEW", "10", "10", june(1)),
+    ])
+    .await;
+    let prices = InMemoryPriceStore::default();
+    seed_with(&prices, "NEW", |day| {
+        (day >= june(20)).then(|| decimal(if day >= june(21) { "33" } else { "30" }))
+    })
+    .await;
+
+    let backtest = run(&ledger, &prices, &BTreeMap::new(), BacktestWindow::Days90).await;
+
+    let by_day: BTreeMap<NaiveDate, &BacktestPoint> = backtest
+        .points
+        .iter()
+        .map(|point| (point.day, point))
+        .collect();
+    assert_eq!(by_day[&june(19)].actual_index, hundred());
+    assert_eq!(by_day[&june(20)].actual_index, hundred());
+    assert_eq!(by_day[&june(21)].actual_index, Some(decimal("102.5")));
+    assert_eq!(by_day[&june(27)].actual_index, Some(decimal("102.5")));
+    assert_eq!(backtest.held_at_cost, vec!["NEW".to_string()]);
+    assert_eq!(backtest.partial_days, 20);
 }
 
 #[tokio::test]

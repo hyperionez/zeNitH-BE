@@ -4,14 +4,15 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use ledger_app::{
-    allocation_drift, daily_time_weighted_returns, record_event, reverse_event, risk_report,
+    allocation_drift, covered_daily_returns, record_event, reverse_event, risk_report,
     update_settings, valuation, AllocationDrift, AnalyticsReturns, AppError, Clock, DailyCloses,
-    DailyReturn, EventDraft, HourlyClose, InMemoryLedgerStore, InMemoryPriceStore,
-    InMemorySettingsStore, LedgerStore, PriceStore, RiskWindow, SaltSource, Settings, Undefined,
-    STALE_AFTER_HOURS,
+    EventDraft, ExcludedAsset, ExclusionReason, HourlyClose, InMemoryLedgerStore,
+    InMemoryPriceStore, InMemorySettingsStore, LedgerStore, PriceStore, RiskWindow, SaltSource,
+    Settings, Undefined, STALE_AFTER_HOURS,
 };
 use ledger_core::{Event, EventType};
 use ledger_hash::Hash;
+use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 
 struct FixedClock(DateTime<Utc>);
@@ -131,13 +132,6 @@ fn closes(entries: &[(&str, &[(u32, &str)])]) -> DailyCloses {
         .collect()
 }
 
-fn returns_by_day(series: &[DailyReturn]) -> BTreeMap<NaiveDate, Result<Decimal, Undefined>> {
-    series
-        .iter()
-        .map(|daily| (daily.day, daily.daily_return.clone()))
-        .collect()
-}
-
 #[tokio::test]
 async fn deposits_are_flows_and_price_moves_are_returns() {
     let store = ledger_with(vec![
@@ -148,7 +142,7 @@ async fn deposits_are_flows_and_price_moves_are_returns() {
     .await;
     let daily = closes(&[("AAA", &[(1, "50"), (2, "55"), (3, "60")])]);
 
-    let series = daily_time_weighted_returns(&events_of(&store).await, &daily, day(3)).unwrap();
+    let series = covered_daily_returns(&events_of(&store).await, &daily, day(3)).unwrap();
 
     assert_eq!(series.len(), 3);
     assert_eq!(series[0].daily_return, Err(Undefined::FirstDay));
@@ -175,7 +169,7 @@ async fn profit_loss_airdrop_and_coin_loss_are_performance_not_flows() {
     .await;
     let daily = closes(&[("AAA", &[(4, "5"), (5, "5")])]);
 
-    let series = daily_time_weighted_returns(&events_of(&store).await, &daily, day(5)).unwrap();
+    let series = covered_daily_returns(&events_of(&store).await, &daily, day(5)).unwrap();
 
     for daily_return in &series[1..] {
         assert_eq!(daily_return.flow, Ok(Decimal::ZERO), "{}", daily_return.day);
@@ -206,7 +200,7 @@ async fn withdraw_fiat_buy_and_fiat_sell_are_external_flows() {
     .await;
     let daily = closes(&[("AAA", &[(3, "60"), (4, "70")])]);
 
-    let series = daily_time_weighted_returns(&events_of(&store).await, &daily, day(4)).unwrap();
+    let series = covered_daily_returns(&events_of(&store).await, &daily, day(4)).unwrap();
 
     assert_eq!(series[1].flow, Ok(decimal("-100")));
     assert_eq!(series[1].daily_return, Ok(Decimal::ZERO));
@@ -232,45 +226,21 @@ async fn zero_prior_value_and_empty_history_are_undefined() {
     .await;
 
     let series =
-        daily_time_weighted_returns(&events_of(&store).await, &DailyCloses::new(), day(4)).unwrap();
+        covered_daily_returns(&events_of(&store).await, &DailyCloses::new(), day(4)).unwrap();
 
     assert_eq!(series[1].daily_return, Ok(Decimal::ZERO));
     assert_eq!(series[2].daily_return, Err(Undefined::ZeroPriorValue));
     assert_eq!(series[3].daily_return, Ok(Decimal::ZERO));
-    assert!(
-        daily_time_weighted_returns(&[], &DailyCloses::new(), day(4))
-            .unwrap()
-            .is_empty()
-    );
-    assert!(daily_time_weighted_returns(
+    assert!(covered_daily_returns(&[], &DailyCloses::new(), day(4))
+        .unwrap()
+        .is_empty());
+    assert!(covered_daily_returns(
         &events_of(&store).await,
         &DailyCloses::new(),
         day(1) - Duration::days(1)
     )
     .unwrap()
     .is_empty());
-}
-
-#[tokio::test]
-async fn a_missing_close_makes_that_day_and_the_next_undefined() {
-    let store = ledger_with(vec![
-        cash(EventType::Deposit, "1000", noon(1)),
-        trade(EventType::Buy, "AAA", "10", "50", "0", noon(1)),
-    ])
-    .await;
-    let daily = closes(&[("AAA", &[(1, "50"), (2, "51"), (4, "53"), (5, "54")])]);
-
-    let series = daily_time_weighted_returns(&events_of(&store).await, &daily, day(5)).unwrap();
-    let by_day = returns_by_day(&series);
-
-    let missing = Undefined::MissingPrice {
-        asset: "AAA".to_string(),
-        day: day(3),
-    };
-    assert_eq!(series[2].value, Err(missing.clone()));
-    assert_eq!(by_day[&day(3)], Err(missing));
-    assert_eq!(by_day[&day(4)], Err(Undefined::PriorDayUndefined));
-    assert!(by_day[&day(5)].is_ok());
 }
 
 #[tokio::test]
@@ -283,7 +253,7 @@ async fn days_split_at_utc_midnight() {
     .await;
 
     let series =
-        daily_time_weighted_returns(&events_of(&store).await, &DailyCloses::new(), day(4)).unwrap();
+        covered_daily_returns(&events_of(&store).await, &DailyCloses::new(), day(4)).unwrap();
 
     let flows: Vec<_> = series.iter().map(|daily| daily.flow.clone()).collect();
     assert_eq!(
@@ -317,7 +287,7 @@ async fn reversed_events_never_happened_on_any_day() {
     .unwrap();
 
     let series =
-        daily_time_weighted_returns(&events_of(&store).await, &DailyCloses::new(), day(3)).unwrap();
+        covered_daily_returns(&events_of(&store).await, &DailyCloses::new(), day(3)).unwrap();
 
     assert!(series
         .iter()
@@ -333,7 +303,7 @@ async fn backdated_events_that_break_replay_make_days_undefined() {
     ])
     .await;
 
-    let series = daily_time_weighted_returns(
+    let series = covered_daily_returns(
         &events_of(&store).await,
         &closes(&[("AAA", &[(1, "10"), (2, "10"), (3, "10")])]),
         day(3),
@@ -345,10 +315,8 @@ async fn backdated_events_that_break_replay_make_days_undefined() {
         series[1].daily_return,
         Err(Undefined::ReplayFailed(_))
     ));
-    assert!(matches!(
-        series[2].daily_return,
-        Err(Undefined::ReplayFailed(_))
-    ));
+    assert_eq!(series[2].daily_return, Err(Undefined::PriorDayUndefined));
+    assert_eq!(series[2].value, Ok(decimal("1000")));
 }
 
 async fn seed_daily(
@@ -664,7 +632,7 @@ async fn a_partial_valuation_with_nothing_priced_above_zero_has_no_weights() {
 }
 
 #[tokio::test]
-async fn forward_risk_refuses_an_unpriced_holding_instead_of_using_partial_weights() {
+async fn an_unpriced_holding_is_excluded_forward_and_held_at_cost_historically() {
     let ledger = ledger_with(vec![
         cash(EventType::Deposit, "1000", noon(1)),
         trade(EventType::Buy, "AAA", "4", "100", "0", noon(1)),
@@ -691,14 +659,210 @@ async fn forward_risk_refuses_an_unpriced_holding_instead_of_using_partial_weigh
     .await
     .unwrap();
 
+    let forward = report.forward.as_ref().unwrap();
     assert_eq!(
-        report.forward,
-        Err(Undefined::UnpricedHoldings(vec!["ZZZ".to_string()]))
+        forward.excluded_assets,
+        vec![ExcludedAsset {
+            asset: "ZZZ".to_string(),
+            reason: ExclusionReason::Unpriced,
+        }]
     );
-    assert!(matches!(
-        report.historical.daily_returns.last().map(|daily| &daily.value),
-        Some(Err(Undefined::MissingPrice { asset, .. })) if asset == "ZZZ"
-    ));
+    let names: Vec<&str> = forward
+        .assets
+        .iter()
+        .map(|asset| asset.asset.as_str())
+        .collect();
+    assert_eq!(names, vec!["USDT", "AAA"]);
+    let aaa_value = valued
+        .holdings
+        .iter()
+        .find(|holding| holding.asset == "AAA")
+        .and_then(|holding| holding.value)
+        .unwrap();
+    assert_eq!(
+        forward.assets[1].weight,
+        aaa_value / (decimal("590") + aaa_value)
+    );
+    assert_eq!(forward.metrics.days, 30);
+    let historical = &report.historical;
+    let last = historical.daily_returns.last().unwrap();
+    assert!(last.value.is_ok());
+    assert_eq!(last.held_at_cost, vec!["ZZZ".to_string()]);
+    assert_eq!(historical.partial_days, 8);
+    assert_eq!(historical.metrics.as_ref().unwrap().days, 8);
+}
+
+async fn young_listing_prices() -> InMemoryPriceStore {
+    let prices = InMemoryPriceStore::default();
+    let first_price_day = day(9) - Duration::days(400);
+    seed_daily(&prices, "AAA", first_price_day, &wave(401, 100, 4)).await;
+    seed_daily(&prices, "BTC", first_price_day, &wave(401, 50_000, 900)).await;
+    seed_daily(
+        &prices,
+        "NEW",
+        day(9) - Duration::days(39),
+        &wave(40, 20, 1),
+    )
+    .await;
+    prices
+}
+
+fn kept_weights(valued: &ledger_app::Valuation, assets: &[&str]) -> Vec<Decimal> {
+    let cash_weight = valued
+        .cash_weight
+        .unwrap_or_else(|| panic!("bobot kas kosong"));
+    let held: Vec<Decimal> = assets
+        .iter()
+        .map(|asset| {
+            valued
+                .holdings
+                .iter()
+                .find(|holding| holding.asset == *asset)
+                .and_then(|holding| holding.weight)
+                .unwrap_or_else(|| panic!("bobot {asset} kosong"))
+        })
+        .collect();
+    let total = held.iter().fold(cash_weight, |sum, weight| sum + weight);
+    [cash_weight]
+        .into_iter()
+        .chain(held)
+        .map(|weight| weight / total)
+        .collect()
+}
+
+fn assert_weights_close(forward: &ledger_app::ForwardRisk, expected: &[Decimal]) {
+    let actual: Vec<Decimal> = forward.assets.iter().map(|asset| asset.weight).collect();
+    assert_eq!(actual.len(), expected.len());
+    for (actual, expected) in actual.iter().zip(expected) {
+        assert!((*actual - *expected).abs() < decimal("0.000000000000000001"));
+    }
+    let sum: Decimal = actual.iter().sum();
+    assert!((sum - Decimal::ONE).abs() < decimal("0.000000000000000001"));
+}
+
+#[tokio::test]
+async fn a_young_listing_is_excluded_forward_with_its_days_of_history() {
+    let ledger = ledger_with(vec![
+        cash(EventType::Deposit, "1000", noon(1)),
+        trade(EventType::Buy, "AAA", "4", "100", "0", noon(1)),
+        trade(EventType::Buy, "NEW", "10", "20", "0", noon(1)),
+    ])
+    .await;
+    let prices = young_listing_prices().await;
+    let clock = FixedClock(at(10, 15, 0, 0));
+    let valued = valuation(&ledger, &prices, &clock).await.unwrap();
+    assert!(!valued.is_partial);
+
+    for (window, days) in [(RiskWindow::NinetyDays, 90), (RiskWindow::OneYear, 365)] {
+        let report = risk_report(
+            &ledger,
+            &prices,
+            &InMemorySettingsStore::default(),
+            &clock,
+            window,
+        )
+        .await
+        .unwrap();
+
+        let forward = report.forward.as_ref().unwrap();
+        assert_eq!(
+            forward.excluded_assets,
+            vec![ExcludedAsset {
+                asset: "NEW".to_string(),
+                reason: ExclusionReason::ShortHistory { days: 40 },
+            }],
+            "{window:?}"
+        );
+        let names: Vec<&str> = forward
+            .assets
+            .iter()
+            .map(|asset| asset.asset.as_str())
+            .collect();
+        assert_eq!(names, vec!["USDT", "AAA"], "{window:?}");
+        assert_weights_close(forward, &kept_weights(&valued, &["AAA"]));
+        assert_eq!(forward.metrics.days, days);
+        assert!(forward.benchmark.is_ok());
+    }
+
+    let thirty = risk_report(
+        &ledger,
+        &prices,
+        &InMemorySettingsStore::default(),
+        &clock,
+        RiskWindow::ThirtyDays,
+    )
+    .await
+    .unwrap();
+    let thirty = thirty.forward.as_ref().unwrap();
+    assert!(thirty.excluded_assets.is_empty());
+    let names: Vec<&str> = thirty
+        .assets
+        .iter()
+        .map(|asset| asset.asset.as_str())
+        .collect();
+    assert_eq!(names, vec!["USDT", "AAA", "NEW"]);
+}
+
+#[tokio::test]
+async fn unpriced_and_short_history_assets_are_both_listed_and_the_rest_is_renormalized() {
+    let ledger = ledger_with(vec![
+        cash(EventType::Deposit, "1000", noon(1)),
+        trade(EventType::Buy, "AAA", "4", "100", "0", noon(1)),
+        trade(EventType::Buy, "NEW", "10", "20", "0", noon(1)),
+        trade(EventType::Buy, "ZZZ", "1", "10", "0", noon(1)),
+    ])
+    .await;
+    let prices = young_listing_prices().await;
+    let clock = FixedClock(at(10, 15, 0, 0));
+    let valued = valuation(&ledger, &prices, &clock).await.unwrap();
+    assert!(valued.is_partial);
+
+    let report = risk_report(
+        &ledger,
+        &prices,
+        &InMemorySettingsStore::default(),
+        &clock,
+        RiskWindow::NinetyDays,
+    )
+    .await
+    .unwrap();
+
+    let forward = report.forward.as_ref().unwrap();
+    assert_eq!(
+        forward.excluded_assets,
+        vec![
+            ExcludedAsset {
+                asset: "ZZZ".to_string(),
+                reason: ExclusionReason::Unpriced,
+            },
+            ExcludedAsset {
+                asset: "NEW".to_string(),
+                reason: ExclusionReason::ShortHistory { days: 40 },
+            },
+        ]
+    );
+    assert_weights_close(forward, &kept_weights(&valued, &["AAA"]));
+    assert_eq!(forward.metrics.days, 90);
+    let expected = kept_weights(&valued, &["AAA"]);
+    let largest = expected.iter().max().copied().unwrap();
+    assert!((forward.largest_weight.unwrap() - largest.to_f64().unwrap()).abs() < 1e-12);
+
+    let nothing_left = ledger_with(vec![
+        cash(EventType::Deposit, "210", noon(1)),
+        trade(EventType::Buy, "NEW", "10", "20", "0", noon(1)),
+        trade(EventType::Buy, "ZZZ", "1", "10", "0", noon(1)),
+    ])
+    .await;
+    let empty = risk_report(
+        &nothing_left,
+        &prices,
+        &InMemorySettingsStore::default(),
+        &clock,
+        RiskWindow::NinetyDays,
+    )
+    .await
+    .unwrap();
+    assert_eq!(empty.forward, Err(Undefined::EmptyPortfolio));
 }
 
 #[tokio::test]
@@ -823,7 +987,7 @@ async fn risk_free_rate_and_benchmark_come_from_settings() {
 }
 
 #[tokio::test]
-async fn gaps_inside_the_window_withhold_historical_metrics() {
+async fn a_missing_daily_close_is_carried_historically_and_excludes_the_asset_forward() {
     let ledger = ledger_with(vec![
         cash(EventType::Deposit, "1000", noon(1)),
         trade(EventType::Buy, "AAA", "4", "100", "0", noon(1)),
@@ -859,20 +1023,37 @@ async fn gaps_inside_the_window_withhold_historical_metrics() {
     .await
     .unwrap();
 
+    let carried = &report.historical.daily_returns[4];
+    assert_eq!(carried.day, day(5));
+    assert_eq!(carried.daily_return, Ok(Decimal::ZERO));
     assert_eq!(
-        report.historical.metrics,
-        Err(Undefined::Gap { day: day(5) })
+        carried
+            .carried_prices
+            .iter()
+            .map(|price| (price.asset.as_str(), price.close_day, price.age_days))
+            .collect::<Vec<_>>(),
+        vec![("AAA", day(4), 1)]
     );
-    assert!(report.historical.equity_curve.is_empty());
-    assert!(matches!(
-        report.forward,
-        Err(Undefined::MissingPrice { .. })
-    ));
+    assert_eq!(report.historical.partial_days, 1);
+    assert_eq!(report.historical.metrics.as_ref().unwrap().days, 8);
+    assert_eq!(report.historical.equity_curve.len(), 9);
+    let forward = report.forward.as_ref().unwrap();
+    assert_eq!(
+        forward.excluded_assets,
+        vec![ExcludedAsset {
+            asset: "AAA".to_string(),
+            reason: ExclusionReason::ShortHistory { days: 8 },
+        }]
+    );
+    assert_eq!(forward.assets.len(), 1);
+    assert_eq!(forward.assets[0].asset, "USDT");
+    assert_eq!(forward.assets[0].weight, Decimal::ONE);
+    assert_eq!(forward.metrics.total_return, 0.0);
 
     let recent = risk_report(&ledger, &prices, &settings, &clock, RiskWindow::ThirtyDays)
         .await
         .unwrap();
-    assert!(recent.historical.metrics.is_err());
+    assert_eq!(recent.historical, report.historical);
 }
 
 #[tokio::test]
@@ -1407,4 +1588,50 @@ async fn dust_assets_only_show_in_drift_when_they_are_targets() {
             drift: Some(decimal("-0.1")),
         }
     );
+}
+
+#[tokio::test]
+async fn thirty_one_closes_cover_a_thirty_day_window_and_thirty_do_not() {
+    let ledger = ledger_with(vec![
+        cash(EventType::Deposit, "1000", noon(1)),
+        trade(EventType::Buy, "AAA", "4", "100", "0", noon(1)),
+        trade(EventType::Buy, "NEW", "10", "20", "0", noon(1)),
+    ])
+    .await;
+    let clock = FixedClock(at(10, 15, 0, 0));
+    for (closes, expected) in [
+        (31_usize, Vec::new()),
+        (
+            30,
+            vec![ExcludedAsset {
+                asset: "NEW".to_string(),
+                reason: ExclusionReason::ShortHistory { days: 30 },
+            }],
+        ),
+    ] {
+        let prices = InMemoryPriceStore::default();
+        let first_price_day = day(9) - Duration::days(400);
+        seed_daily(&prices, "AAA", first_price_day, &wave(401, 100, 4)).await;
+        seed_daily(&prices, "BTC", first_price_day, &wave(401, 50_000, 900)).await;
+        let first_new_day = day(9) - Duration::days(i64::try_from(closes).unwrap_or(0) - 1);
+        seed_daily(&prices, "NEW", first_new_day, &wave(closes, 20, 1)).await;
+
+        let report = risk_report(
+            &ledger,
+            &prices,
+            &InMemorySettingsStore::default(),
+            &clock,
+            RiskWindow::ThirtyDays,
+        )
+        .await
+        .unwrap();
+
+        let forward = report.forward.as_ref().unwrap();
+        assert_eq!(forward.excluded_assets, expected, "{closes}");
+        assert_eq!(
+            forward.assets.iter().any(|asset| asset.asset == "NEW"),
+            expected.is_empty(),
+            "{closes}"
+        );
+    }
 }

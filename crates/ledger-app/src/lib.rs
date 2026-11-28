@@ -9,9 +9,13 @@ use thiserror::Error;
 
 mod backtest;
 mod categories;
+mod coverage;
+mod exposure;
 mod in_memory;
 mod market;
+mod performance;
 mod query;
+mod rebalance;
 mod risk;
 mod system;
 mod use_cases;
@@ -26,11 +30,19 @@ pub use categories::{
     CategoryRefresh, CategoryRefreshReport, CategorySource, CategoryStore, FetchedCategory,
     StoredCategory, CATEGORY_STALE_AFTER_DAYS, MAX_CATEGORY_LOOKUPS_PER_REFRESH,
 };
+pub use coverage::{price_coverage, AssetCoverage};
+pub use exposure::{
+    asset_correlations, asset_market_stats, stress_test, AssetMarketStats, AssetShock,
+    CorrelationReport, ShockMethod, StressReport, StressResult, StressScenario,
+    BASIS_POINT_DECIMAL_PLACES, BETA_WINDOW_DAYS, HISTORICAL_REPLAY_DAYS, MAX_CORRELATION_ASSETS,
+    MAX_STRESS_BETA, MAX_STRESS_GAIN, STRESS_BENCHMARK_SHOCKS, STRESS_COMBINED_ALTCOIN_SHOCK,
+    STRESS_COMBINED_BENCHMARK_SHOCK,
+};
 pub use in_memory::{
     InMemoryCategoryStore, InMemoryLedgerStore, InMemoryPriceStore, InMemorySettingsStore,
 };
 pub use market::{
-    clip_untrusted, daily_close_hour, day_start, hour_floor, is_hour_aligned,
+    clip_untrusted, daily_close_hour, day_start, hour_floor, is_exchange_symbol, is_hour_aligned,
     validate_asset_symbol, validate_coin_id, validate_source_name, validate_target_allocation,
     CoinCandidate, CoinDirectory, FallbackPriceSource, HourRange, HourlyClose, PriceFailureKind,
     PriceInterval, PriceLookup, PricePoint, PriceSource, PriceStore, Settings, SettingsStore,
@@ -41,14 +53,25 @@ pub use market::{
     MAX_TARGET_ALLOCATION_ENTRIES, MAX_UNTRUSTED_TEXT_CHARS, PRICE_CEILING, PRICE_DECIMAL_PLACES,
     PRICE_JUMP_RETRY_DELAY, SETTINGS_RATE_DECIMAL_PLACES, STALE_AFTER_HOURS, USD_CASH_ASSET,
 };
+pub use performance::{
+    covered_daily_returns, performance_history, performance_overview, return_attribution,
+    AssetAttribution, CarriedPrice, CoveredDailyReturn, DrawdownPoint, MonthlyReturn,
+    PerformanceHistory, PerformanceOverview, PerformancePeriod, PeriodPerformance,
+    ReturnAttribution, ReturnDistribution, RollingPoint, DAY_REFERENCE_MAX_AGE_HOURS,
+    MONTH_REFERENCE_MAX_AGE_HOURS, PRICE_LOAD_DAYS_BEFORE_FIRST_EVENT, RETURN_HISTOGRAM_BINS,
+    ROLLING_WINDOW_DAYS, WEEK_REFERENCE_MAX_AGE_HOURS,
+};
 pub use query::{
     EventFilter, EventPage, EventPreview, EventView, LedgerSummary, PageRequest, PageSize,
     PositionView, MAX_FILTER_TEXT_BYTES,
 };
+pub use rebalance::{
+    rebalance_plan, RebalanceLeg, RebalancePlan, RebalanceSkip, REBALANCE_QUANTITY_DECIMAL_PLACES,
+};
 pub use risk::{
-    asset_daily_returns, daily_time_weighted_returns, first_event_day, risk_report,
-    AnalyticsReturns, BenchmarkMetrics, DailyCloses, DailyReturn, EquityPoint, ForwardRisk,
-    HistoricalRisk, PerformanceMetrics, RiskReport, RiskWindow, Undefined, WeightedAsset,
+    asset_daily_returns, first_event_day, risk_report, AnalyticsReturns, BenchmarkMetrics,
+    DailyCloses, EquityPoint, ExcludedAsset, ExclusionReason, ForwardRisk, HistoricalRisk,
+    PerformanceMetrics, RiskReport, RiskWindow, Undefined, WeightedAsset,
 };
 pub use system::{OsSaltSource, SystemClock, SystemSleeper};
 pub use use_cases::{
