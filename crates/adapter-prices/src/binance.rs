@@ -2,8 +2,8 @@ use std::str::FromStr;
 
 use chrono::{DateTime, Duration, Utc};
 use ledger_app::{
-    clip_untrusted, AppError, HourRange, HourlyClose, PriceLookup, PriceSource, SourcedCloses,
-    USD_CASH_ASSET,
+    clip_untrusted, is_exchange_symbol, AppError, HourRange, HourlyClose, PriceLookup, PriceSource,
+    SourcedCloses, USD_CASH_ASSET,
 };
 use reqwest::header::HeaderMap;
 use reqwest::StatusCode;
@@ -17,6 +17,7 @@ use crate::http::{
 pub const BINANCE_SOURCE: &str = "binance";
 pub const BINANCE_PUBLIC_URL: &str = "https://api.binance.com";
 pub const KLINES_PAGE_LIMIT: usize = 1000;
+pub const LISTING_PROBE_MAX_BODY_BYTES: usize = 4096;
 
 const HOUR_MILLISECONDS: i64 = 3_600_000;
 const INVALID_SYMBOL_CODE: i64 = -1121;
@@ -46,7 +47,7 @@ struct BinanceError {
 
 pub fn binance_pair(asset: &str) -> Result<String, PriceFetchError> {
     validate_asset(asset)?;
-    if asset == USD_CASH_ASSET {
+    if asset == USD_CASH_ASSET || !is_exchange_symbol(asset) {
         return Err(PriceFetchError::InvalidAsset(asset.to_string()));
     }
     Ok(format!("{asset}{USD_CASH_ASSET}"))
@@ -119,6 +120,10 @@ impl BinanceClient {
         asset: &str,
         range: HourRange,
     ) -> Result<Option<Vec<HourlyClose>>, PriceFetchError> {
+        validate_asset(asset)?;
+        if !is_exchange_symbol(asset) {
+            return Ok(None);
+        }
         let pair = binance_pair(asset)?;
         let last_open = range.end() - Duration::milliseconds(1);
         let mut cursor = range.start();
@@ -165,7 +170,42 @@ impl BinanceClient {
                 break;
             }
         }
+        if closes.is_empty() && !self.has_kline_since(&pair, range.start()).await? {
+            return Ok(None);
+        }
         Ok(Some(closes))
+    }
+
+    async fn has_kline_since(
+        &self,
+        pair: &str,
+        since: DateTime<Utc>,
+    ) -> Result<bool, PriceFetchError> {
+        let url = self.http.url(
+            "/api/v3/klines",
+            &[
+                ("symbol", pair.to_string()),
+                ("interval", "1h".to_string()),
+                ("limit", "1".to_string()),
+            ],
+        );
+        let fetched = self
+            .http
+            .get_capped(url, HeaderMap::new(), LISTING_PROBE_MAX_BODY_BYTES)
+            .await?;
+        if fetched.status == StatusCode::BAD_REQUEST && is_invalid_symbol(&fetched.body) {
+            return Ok(false);
+        }
+        if !fetched.status.is_success() {
+            return Err(PriceFetchError::Status {
+                status: fetched.status.as_u16(),
+            });
+        }
+        let page = parse_klines(&fetched.body)?;
+        if page.len() > 1 {
+            return Err(malformed("probe kline melebihi satu baris"));
+        }
+        Ok(page.last().is_some_and(|latest| latest.hour_start >= since))
     }
 }
 

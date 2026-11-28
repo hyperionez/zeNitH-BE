@@ -3,7 +3,7 @@ use std::time::Duration as StdDuration;
 
 use adapter_prices::{
     binance_pair, parse_klines, BinanceClient, HttpLimits, PriceFetchError, BINANCE_SOURCE,
-    KLINES_PAGE_LIMIT,
+    KLINES_PAGE_LIMIT, LISTING_PROBE_MAX_BODY_BYTES,
 };
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ledger_app::{AppError, HourRange, PriceFailureKind, PriceLookup, PriceSource};
@@ -503,4 +503,160 @@ async fn the_port_reports_the_source_and_maps_errors() {
         }) if detail.contains("500") && detail.contains(BINANCE_SOURCE)
     ));
     assert!(query_value(&server.requests()[0], "symbol").is_some_and(|pair| pair == "BTCUSDT"));
+}
+
+#[tokio::test]
+async fn a_pair_whose_last_kline_predates_the_range_is_not_listed() {
+    let range = HourRange::new(hour(10, 0), hour(12, 0)).unwrap();
+    let server = MockServer::start(vec![
+        MockResponse::json(200, "[]"),
+        MockResponse::json(
+            200,
+            klines_body(&[kline(hour(1, 5).timestamp_millis(), "0.743")]),
+        ),
+    ])
+    .await;
+
+    assert_eq!(
+        client(&server).fetch_hourly_closes("LIT", range).await,
+        Ok(None)
+    );
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        query_value(&requests[1], "symbol").as_deref(),
+        Some("LITUSDT")
+    );
+    assert_eq!(query_value(&requests[1], "limit").as_deref(), Some("1"));
+    assert_eq!(query_value(&requests[1], "startTime"), None);
+    assert_eq!(query_value(&requests[1], "endTime"), None);
+}
+
+#[tokio::test]
+async fn an_empty_range_of_a_trading_pair_is_a_gap_not_a_delisting() {
+    let range = HourRange::new(hour(10, 0), hour(12, 0)).unwrap();
+    let server = MockServer::start(vec![
+        MockResponse::json(200, "[]"),
+        MockResponse::json(
+            200,
+            klines_body(&[kline(hour(14, 3).timestamp_millis(), "1.5")]),
+        ),
+        MockResponse::json(200, "[]"),
+        MockResponse::json(200, "[]"),
+    ])
+    .await;
+    let binance = client(&server);
+
+    assert_eq!(
+        binance.fetch_hourly_closes("BTC", range).await,
+        Ok(Some(Vec::new()))
+    );
+    assert_eq!(binance.fetch_hourly_closes("BTC", range).await, Ok(None));
+    assert_eq!(server.requests().len(), 4);
+}
+
+#[tokio::test]
+async fn a_dormant_pair_falls_through_the_port_as_not_listed() {
+    let range = HourRange::new(hour(10, 0), hour(12, 0)).unwrap();
+    let server = MockServer::start(vec![
+        MockResponse::json(200, "[]"),
+        MockResponse::json(
+            200,
+            klines_body(&[kline(hour(1, 5).timestamp_millis(), "0.743")]),
+        ),
+    ])
+    .await;
+
+    let lookup = client(&server).hourly_closes("LIT", None, range).await;
+
+    assert_eq!(lookup.unwrap(), PriceLookup::NotListed);
+}
+
+#[tokio::test]
+async fn a_failing_listing_probe_is_an_error_after_exactly_two_requests() {
+    let range = HourRange::new(hour(10, 0), hour(12, 0)).unwrap();
+    let server = MockServer::start(vec![
+        MockResponse::json(200, "[]"),
+        MockResponse::json(503, "{}"),
+    ])
+    .await;
+
+    assert_eq!(
+        client(&server).fetch_hourly_closes("BTC", range).await,
+        Err(PriceFetchError::Status { status: 503 })
+    );
+    assert_eq!(server.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_listing_probe_with_more_than_one_row_or_a_bad_body_is_malformed() {
+    let range = HourRange::new(hour(10, 0), hour(12, 0)).unwrap();
+    let two_rows = klines_body(&[
+        kline(hour(14, 3).timestamp_millis(), "1.5"),
+        kline(hour(14, 4).timestamp_millis(), "1.6"),
+    ]);
+    let server = MockServer::start(vec![
+        MockResponse::json(200, "[]"),
+        MockResponse::json(200, two_rows),
+        MockResponse::json(200, "[]"),
+        MockResponse::json(200, "{\"rows\":1}"),
+        MockResponse::json(200, "[]"),
+        MockResponse::json(200, "[".repeat(LISTING_PROBE_MAX_BODY_BYTES + 1)),
+    ])
+    .await;
+    let binance = client(&server);
+
+    for _ in 0..2 {
+        assert!(matches!(
+            binance.fetch_hourly_closes("BTC", range).await,
+            Err(PriceFetchError::Malformed(_))
+        ));
+    }
+    assert_eq!(
+        binance.fetch_hourly_closes("BTC", range).await,
+        Err(PriceFetchError::TooLarge {
+            limit: LISTING_PROBE_MAX_BODY_BYTES
+        })
+    );
+    assert_eq!(server.requests().len(), 6);
+}
+
+#[tokio::test]
+async fn an_invalid_symbol_answer_to_the_listing_probe_is_not_listed() {
+    let range = HourRange::new(hour(10, 0), hour(12, 0)).unwrap();
+    let server = MockServer::start(vec![
+        MockResponse::json(200, "[]"),
+        MockResponse::json(400, fixture("binance_invalid_symbol.json")),
+    ])
+    .await;
+
+    assert_eq!(
+        client(&server).fetch_hourly_closes("LIT", range).await,
+        Ok(None)
+    );
+    assert_eq!(server.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn symbols_outside_ascii_are_never_sent_to_binance() {
+    let server = MockServer::start(Vec::new()).await;
+    let range = HourRange::new(hour(1, 0), hour(1, 5)).unwrap();
+    let binance = client(&server);
+
+    assert_eq!(
+        binance.fetch_hourly_closes("\u{725b}\u{6765}", range).await,
+        Ok(None)
+    );
+    assert_eq!(
+        binance
+            .hourly_closes("\u{725b}\u{6765}", Some("niulai-sintetis"), range)
+            .await
+            .unwrap(),
+        PriceLookup::NotListed
+    );
+    assert!(matches!(
+        binance_pair("\u{725b}\u{6765}"),
+        Err(PriceFetchError::InvalidAsset(_))
+    ));
+    assert!(server.requests().is_empty());
 }
