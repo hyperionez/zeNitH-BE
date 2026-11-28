@@ -6,11 +6,11 @@ use adapter_postgres::PostgresLedgerStore;
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use ledger_app::{
     accept_price_jump, hour_floor, record_event, refresh_prices, risk_report, update_settings,
-    valuation, AppError, AssetCategory, CategoryStore, Clock, EventDraft, HourRange, HourlyClose,
-    InMemoryLedgerStore, InMemoryPriceStore, InMemorySettingsStore, LedgerStore, PriceInterval,
-    PriceLookup, PriceRefreshReport, PriceSource, PriceStore, RefreshOutcome, RiskWindow,
-    SaltSource, Settings, SettingsStore, Sleeper, SourcedCloses, BACKFILL_DAYS, MAX_COIN_ID_BYTES,
-    MAX_COIN_ID_ENTRIES, MAX_TARGET_ALLOCATION_ENTRIES,
+    validate_asset_symbol, valuation, AppError, AssetCategory, CategoryStore, Clock, EventDraft,
+    HourRange, HourlyClose, InMemoryLedgerStore, InMemoryPriceStore, InMemorySettingsStore,
+    LedgerStore, PriceInterval, PriceLookup, PriceRefreshReport, PriceSource, PriceStore,
+    RefreshOutcome, RiskWindow, SaltSource, Settings, SettingsStore, Sleeper, SourcedCloses,
+    BACKFILL_DAYS, MAX_COIN_ID_BYTES, MAX_COIN_ID_ENTRIES, MAX_TARGET_ALLOCATION_ENTRIES,
 };
 use ledger_core::EventType;
 use ledger_hash::Hash;
@@ -312,6 +312,129 @@ async fn price_table_constraints_reject_bad_rows() {
         .execute(&database.pool)
         .await
         .unwrap();
+
+    database.drop_database().await;
+}
+
+#[tokio::test]
+async fn symbol_constraints_accept_what_the_application_accepts() {
+    let Some(database) = TestDatabase::create().await else {
+        return;
+    };
+    let accepted = [
+        "BTC",
+        "1INCH",
+        "ДОГ",
+        "币安",
+        "币1",
+        "牛来",
+        "ВТС",
+        "ＢＴＣ",
+        "ÉÉ",
+        "ǅ",
+        "ΩΩΩΩΩΩΩΩΩΩ",
+        "AAAAAAAAAAAAAAAAAAAA",
+    ];
+    for (index, symbol) in accepted.into_iter().enumerate() {
+        validate_asset_symbol(symbol).unwrap();
+        let close = HourlyClose {
+            hour_start: hour(1, u32::try_from(index).unwrap()),
+            close: decimal("1.5"),
+        };
+        database
+            .store
+            .insert_closes(symbol, "binance", std::slice::from_ref(&close))
+            .await
+            .unwrap();
+        assert_eq!(
+            database.store.latest_close(symbol).await.unwrap(),
+            Some(close)
+        );
+        database
+            .store
+            .upsert_category(symbol, AssetCategory::Meme, hour(2, 0))
+            .await
+            .unwrap();
+        assert_eq!(
+            database.store.load_categories().await.unwrap()[symbol]
+                .fetched
+                .map(|fetched| fetched.category),
+            Some(AssetCategory::Meme)
+        );
+        let settings = Settings {
+            benchmark_asset: symbol.to_string(),
+            ..Settings::default()
+        };
+        update_settings(&database.store, &settings).await.unwrap();
+        assert_eq!(database.store.load_settings().await.unwrap(), settings);
+    }
+
+    let rejected = [
+        "",
+        "btc",
+        "Btc",
+        "дог",
+        "ä",
+        "BT C",
+        "BTC\t",
+        "BTC\n",
+        "BTC-1",
+        "BTC.",
+        "$BTC",
+        "BT\u{200B}C",
+        "BTC\u{FEFF}",
+        "Δ٣",
+        "ΔΔ\u{0301}",
+        "ΩΩΩΩΩΩΩΩΩΩΩ",
+        "AAAAAAAAAAAAAAAAAAAAA",
+        "ÉTOILE",
+        "ǅA",
+        "A币",
+        "ВTC",
+        "BTC\u{3164}",
+        "BTC\u{05B0}",
+        "\u{3164}",
+        "币\u{115F}",
+        "币\u{1160}",
+        "\u{FFA0}\u{FFA0}",
+    ];
+    let statements = [
+        (
+            "INSERT INTO prices_1h VALUES ($1, '2026-06-03 00:00:00+00', 1, 'binance')",
+            "prices_1h_asset_check",
+        ),
+        (
+            "INSERT INTO asset_categories (asset, attempted_at) VALUES ($1, now())",
+            "asset_categories_asset_check",
+        ),
+        (
+            "UPDATE settings SET benchmark_asset = $1",
+            "settings_benchmark_asset_check",
+        ),
+    ];
+    for symbol in rejected {
+        assert!(validate_asset_symbol(symbol).is_err(), "{symbol:?}");
+        for (statement, constraint) in statements {
+            let violation = sqlx::query(statement)
+                .bind(symbol)
+                .execute(&database.pool)
+                .await
+                .err()
+                .and_then(|error| {
+                    error.as_database_error().map(|database_error| {
+                        (
+                            database_error.code().map(|code| code.to_string()),
+                            database_error.constraint().map(str::to_string),
+                        )
+                    })
+                });
+            assert_eq!(
+                violation,
+                Some((Some("23514".to_string()), Some(constraint.to_string()))),
+                "{statement} {symbol:?}"
+            );
+        }
+    }
 
     database.drop_database().await;
 }
