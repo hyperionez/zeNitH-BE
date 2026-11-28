@@ -13,7 +13,7 @@ use tokio::net::TcpListener;
 
 mod support;
 
-use support::{fast_limits, MockResponse, MockServer};
+use support::{fast_limits, query_value, MockResponse, MockServer};
 
 const HOUR_MS: i64 = 3_600_000;
 
@@ -272,7 +272,12 @@ async fn coingecko_fallback_uses_only_mapped_ids_and_never_leaks_the_key() {
     assert_eq!(requests.len(), 2);
     assert!(requests[0].starts_with("GET /coins/list "));
     assert!(requests[1].starts_with("GET /coins/alpha-token/market_chart/range?"));
-    assert_eq!(binance_server.requests().len(), 2);
+    let binance_requests = binance_server.requests();
+    assert_eq!(binance_requests.len(), 1);
+    assert_eq!(
+        query_value(&binance_requests[0], "symbol").as_deref(),
+        Some("BBBUSDT")
+    );
     for text in [format!("{unmapped:?}"), format!("{mapped:?}")] {
         assert!(!text.contains("SECRET"), "{text}");
     }

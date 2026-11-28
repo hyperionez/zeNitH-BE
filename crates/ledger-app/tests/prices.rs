@@ -8,10 +8,10 @@ use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use ledger_app::{
     accept_price_jump, clip_untrusted, coin_id_candidates, daily_close_hour, day_start,
     load_settings, preview_source_closes, price_series, refresh_prices, update_settings,
-    validate_coin_id, AppError, AssetRefresh, Clock, CoinCandidate, CoinDirectory,
-    FallbackPriceSource, HourRange, HourlyClose, InMemoryPriceStore, InMemorySettingsStore,
-    PriceFailureKind, PriceInterval, PriceLookup, PricePoint, PriceSource, PriceStore,
-    RefreshOutcome, Settings, SettingsStore, Sleeper, SourcedCloses, BACKFILL_DAYS,
+    validate_asset_symbol, validate_coin_id, AppError, AssetRefresh, Clock, CoinCandidate,
+    CoinDirectory, FallbackPriceSource, HourRange, HourlyClose, InMemoryPriceStore,
+    InMemorySettingsStore, PriceFailureKind, PriceInterval, PriceLookup, PricePoint, PriceSource,
+    PriceStore, RefreshOutcome, Settings, SettingsStore, Sleeper, SourcedCloses, BACKFILL_DAYS,
     MAX_COIN_ID_BYTES, MAX_COIN_ID_ENTRIES, MAX_CONCURRENT_PRICE_FETCHES,
     MAX_GAP_RANGES_PER_REFRESH, MAX_PREVIEW_DAYS, MAX_PRICE_JUMP_RATIO,
     MAX_TARGET_ALLOCATION_ENTRIES, MAX_UNTRUSTED_TEXT_CHARS, PRICE_JUMP_RETRY_DELAY,
@@ -726,7 +726,16 @@ async fn prices_are_rounded_half_even_to_eighteen_places() {
 async fn malformed_symbols_and_source_names_never_reach_storage() {
     let source = FakeSource::new("Bad Source!", &[("BTC", Behavior::Hourly(decimal("1")))]);
     let store = InMemoryPriceStore::default();
-    let hostile = assets(&["btc", "BTC/../X", "", "ABCDEFGHIJKLMNOPQRSTU", "ÉTH"]);
+    let hostile = assets(&[
+        "btc",
+        "BTC/../X",
+        "",
+        "ABCDEFGHIJKLMNOPQRSTU",
+        "\u{e9}TH",
+        "\u{725b} \u{6765}",
+        "\u{725b}\u{7}",
+        "\u{725b}\u{3002}",
+    ]);
 
     let report = refresh_prices(
         &store,
@@ -2728,5 +2737,130 @@ async fn accept_reports_a_later_downward_jump() {
     assert_eq!(
         store.latest_close("BTC").await.unwrap(),
         Some(close(hour(15, 6), "2000"))
+    );
+}
+
+#[test]
+fn letters_of_one_script_are_symbols_but_mixed_scripts_fillers_and_punctuation_are_not() {
+    for symbol in [
+        "BTC",
+        "B2B",
+        "1INCH",
+        "\u{725b}\u{6765}",
+        "\u{5e01}1",
+        "\u{412}\u{422}\u{421}",
+        "\u{ff22}\u{ff34}\u{ff23}",
+        "\u{3042}\u{3044}",
+        "\u{725b}\u{6765}\u{725b}\u{6765}\u{725b}\u{6765}",
+    ] {
+        assert!(validate_asset_symbol(symbol).is_ok(), "{symbol:?}");
+    }
+    for symbol in [
+        "",
+        "btc",
+        "\u{e9}TH",
+        "\u{725b} \u{6765}",
+        "\u{725b}\t\u{6765}",
+        "\u{725b}\u{0}",
+        "\u{725b}\u{200b}",
+        "\u{725b}\u{3002}",
+        "\u{725b}-\u{6765}",
+        "\u{725b}\u{6765}\u{725b}\u{6765}\u{725b}\u{6765}\u{725b}",
+        "\u{661}\u{662}",
+        "\u{c9}TH",
+        "A\u{5e01}",
+        "\u{412}TC",
+        "BTC\u{3164}",
+        "BTC\u{5b0}",
+        "\u{3164}",
+        "\u{ffa0}\u{ffa0}",
+        "\u{5e01}\u{115f}",
+        "\u{5e01}\u{1160}",
+    ] {
+        assert!(validate_asset_symbol(symbol).is_err(), "{symbol:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_explicit_coin_id_and_a_non_ascii_symbol_never_reach_the_primary_source() {
+    let store = InMemoryPriceStore::default();
+    let primary = FakeSource::new(
+        "binance",
+        &[
+            ("BTC", Behavior::Hourly(decimal("1"))),
+            ("LIT", Behavior::Hourly(decimal("9"))),
+        ],
+    );
+    let fallback = FakeSource::new(
+        "coingecko",
+        &[
+            ("LIT", Behavior::Hourly(decimal("2"))),
+            ("\u{725b}\u{6765}", Behavior::Hourly(decimal("0.5"))),
+            (
+                "\u{9f99}",
+                Behavior::NeedsCoinId(vec![candidate("long-sintetis")]),
+            ),
+        ],
+    );
+    let source = FallbackPriceSource { primary, fallback };
+
+    let report = refresh_prices(
+        &store,
+        &source,
+        &clock(),
+        &NoSleep,
+        &assets(&["LIT", "\u{725b}\u{6765}", "\u{9f99}"]),
+        &coin_ids(&[("LIT", "lighter"), ("\u{725b}\u{6765}", "niulai-sintetis")]),
+    )
+    .await
+    .unwrap();
+
+    let primary_assets: Vec<String> = source
+        .primary
+        .calls()
+        .into_iter()
+        .map(|(asset, _)| asset)
+        .collect();
+    assert_eq!(primary_assets, assets(&["BTC"]));
+    assert_eq!(
+        source.fallback.coin_ids(),
+        [
+            ("LIT".to_string(), Some("lighter".to_string())),
+            (
+                "\u{725b}\u{6765}".to_string(),
+                Some("niulai-sintetis".to_string())
+            ),
+            ("\u{9f99}".to_string(), None),
+        ]
+        .into_iter()
+        .collect()
+    );
+    for asset in ["LIT", "\u{725b}\u{6765}"] {
+        assert!(matches!(
+            outcome_of(&report.assets, asset),
+            RefreshOutcome::Stored { source, .. } if source == "coingecko"
+        ));
+    }
+    assert_eq!(
+        outcome_of(&report.assets, "\u{9f99}"),
+        &RefreshOutcome::NeedsCoinId {
+            candidates: vec![candidate("long-sintetis")]
+        }
+    );
+    assert_eq!(
+        store
+            .latest_close("LIT")
+            .await
+            .unwrap()
+            .map(|close| close.close),
+        Some(decimal("2"))
+    );
+    assert_eq!(
+        store
+            .latest_close("\u{725b}\u{6765}")
+            .await
+            .unwrap()
+            .map(|close| close.close),
+        Some(decimal("0.5"))
     );
 }

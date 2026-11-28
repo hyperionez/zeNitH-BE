@@ -35,19 +35,36 @@ pub fn clip_untrusted(text: &str) -> &str {
         .map_or(text, |(end, _)| &text[..end])
 }
 
+const INVISIBLE_LETTERS: [char; 4] = ['\u{115F}', '\u{1160}', '\u{3164}', '\u{FFA0}'];
+
 pub fn validate_asset_symbol(asset: &str) -> Result<(), AppError> {
+    let has_ascii_letter = asset.bytes().any(|byte| byte.is_ascii_alphabetic());
     let well_formed = !asset.is_empty()
         && asset.len() <= MAX_ASSET_SYMBOL_BYTES
-        && asset
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit());
+        && asset.chars().all(|character| {
+            character.is_ascii_uppercase()
+                || character.is_ascii_digit()
+                || (!character.is_ascii()
+                    && !has_ascii_letter
+                    && character.is_alphabetic()
+                    && !character.is_lowercase()
+                    && !INVISIBLE_LETTERS.contains(&character))
+        });
     if well_formed {
         Ok(())
     } else {
         Err(AppError::InvalidQuery(format!(
-            "simbol aset {asset:?} harus 1-{MAX_ASSET_SYMBOL_BYTES} huruf besar atau angka"
+            "simbol aset {:?} harus 1-{MAX_ASSET_SYMBOL_BYTES} byte huruf besar, angka, \
+             atau huruf satu aksara lain tanpa dicampur huruf latin",
+            clip_untrusted(asset)
         )))
     }
+}
+
+pub fn is_exchange_symbol(asset: &str) -> bool {
+    asset
+        .bytes()
+        .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
 }
 
 pub fn validate_coin_id(id: &str) -> Result<(), AppError> {
@@ -217,7 +234,10 @@ impl<Primary: PriceSource, Fallback: PriceSource> PriceSource
         coin_id: Option<&str>,
         range: HourRange,
     ) -> Result<PriceLookup, AppError> {
-        match self.primary.hourly_closes(asset, coin_id, range).await? {
+        if coin_id.is_some() || !is_exchange_symbol(asset) {
+            return self.fallback.hourly_closes(asset, coin_id, range).await;
+        }
+        match self.primary.hourly_closes(asset, None, range).await? {
             PriceLookup::NotListed => self.fallback.hourly_closes(asset, coin_id, range).await,
             other => Ok(other),
         }
