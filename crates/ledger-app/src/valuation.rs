@@ -451,6 +451,11 @@ pub struct Valuation {
     pub is_partial: bool,
     pub dust_count: u32,
     pub dust_value: Decimal,
+    pub realized_pnl: Decimal,
+    pub unrealized_pnl: Decimal,
+    pub priced_cost: Decimal,
+    pub unpriced_cost: Decimal,
+    pub unrealized_pnl_ratio: Option<Decimal>,
 }
 
 pub(crate) fn round_usd(value: Decimal) -> Decimal {
@@ -481,6 +486,8 @@ pub(crate) fn value_state(
     let mut holdings = Vec::new();
     let mut unpriced_assets = Vec::new();
     let mut priced_value = state.cash;
+    let mut priced_cost = Decimal::ZERO;
+    let mut unpriced_cost = Decimal::ZERO;
     for (asset, position) in held_assets(state) {
         let (price, priced_at) = if asset == USD_CASH_ASSET {
             (Some(Decimal::ONE), None)
@@ -493,8 +500,14 @@ pub(crate) fn value_state(
             .map(|price| holding_value(position.quantity, price))
             .transpose()?;
         match value {
-            Some(value) => priced_value = add_usd(priced_value, value)?,
-            None => unpriced_assets.push(asset.clone()),
+            Some(value) => {
+                priced_value = add_usd(priced_value, value)?;
+                priced_cost = add_usd(priced_cost, position.cost)?;
+            }
+            None => {
+                unpriced_assets.push(asset.clone());
+                unpriced_cost = add_usd(unpriced_cost, position.cost)?;
+            }
         }
         holdings.push(HoldingValuation {
             asset: asset.clone(),
@@ -516,8 +529,12 @@ pub(crate) fn value_state(
             .then(|| value.checked_div(priced_value))
             .flatten()
     };
+    let mut unrealized_pnl = Decimal::ZERO;
     for holding in &mut holdings {
         holding.weight = holding.value.and_then(weight_of);
+        if let Some(pnl) = holding.unrealized_pnl {
+            unrealized_pnl = add_usd(unrealized_pnl, pnl)?;
+        }
     }
     Ok(Valuation {
         cash: state.cash,
@@ -529,6 +546,13 @@ pub(crate) fn value_state(
         is_partial,
         dust_count: 0,
         dust_value: Decimal::ZERO,
+        realized_pnl: state.realized_pnl,
+        unrealized_pnl,
+        priced_cost,
+        unpriced_cost,
+        unrealized_pnl_ratio: (priced_cost > Decimal::ZERO)
+            .then(|| unrealized_pnl.checked_div(priced_cost))
+            .flatten(),
     })
 }
 
