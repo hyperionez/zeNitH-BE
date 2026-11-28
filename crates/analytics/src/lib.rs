@@ -361,3 +361,144 @@ fn quantile(values: &[f64], probability: f64) -> Option<f64> {
     let upper_value = sorted_values[upper_index];
     Some(lower_value + position.fract() * (upper_value - lower_value))
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HistogramBin {
+    pub lower: f64,
+    pub upper: f64,
+    pub count: usize,
+}
+
+pub fn rolling_annualized_volatility(daily_returns: &[f64], window: usize) -> Vec<Option<f64>> {
+    rolling(daily_returns, window, annualized_volatility)
+}
+
+pub fn rolling_sharpe_ratio(
+    daily_returns: &[f64],
+    window: usize,
+    annual_risk_free_rate: f64,
+) -> Vec<Option<f64>> {
+    rolling(daily_returns, window, |slice| {
+        sharpe_ratio(slice, annual_risk_free_rate)
+    })
+}
+
+pub fn drawdown_series(daily_returns: &[f64]) -> Vec<f64> {
+    let mut peak = 1.0;
+    equity_curve(daily_returns)
+        .into_iter()
+        .map(|equity| {
+            if equity > peak {
+                peak = equity;
+            }
+            (equity - peak) / peak
+        })
+        .collect()
+}
+
+pub fn paired_observations(left: &[Option<f64>], right: &[Option<f64>]) -> (Vec<f64>, Vec<f64>) {
+    left.iter()
+        .zip(right)
+        .filter_map(|(left_value, right_value)| left_value.zip(*right_value))
+        .unzip()
+}
+
+pub fn pairwise_correlation(left: &[Option<f64>], right: &[Option<f64>]) -> Option<f64> {
+    let (left, right) = paired_observations(left, right);
+    correlation(&left, &right).map(|value| value.clamp(-1.0, 1.0))
+}
+
+pub fn pairwise_beta(
+    asset_returns: &[Option<f64>],
+    benchmark_returns: &[Option<f64>],
+) -> Option<f64> {
+    let (asset_returns, benchmark_returns) = paired_observations(asset_returns, benchmark_returns);
+    beta(&asset_returns, &benchmark_returns)
+}
+
+pub fn correlation_matrix(series: &[Vec<Option<f64>>]) -> Vec<Vec<Option<f64>>> {
+    (0..series.len())
+        .map(|row| {
+            (0..series.len())
+                .map(|column| {
+                    let value =
+                        pairwise_correlation(&series[row.min(column)], &series[row.max(column)]);
+                    if row == column {
+                        value.map(|_| 1.0)
+                    } else {
+                        value
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+pub fn histogram(values: &[f64], bin_count: usize) -> Vec<HistogramBin> {
+    let finite: Vec<f64> = values
+        .iter()
+        .copied()
+        .filter(|value| value.is_finite())
+        .collect();
+    let (Some(lowest), Some(highest)) = (
+        finite.iter().copied().reduce(f64::min),
+        finite.iter().copied().reduce(f64::max),
+    ) else {
+        return Vec::new();
+    };
+    if bin_count == 0 {
+        return Vec::new();
+    }
+    let width = (highest - lowest) / bin_count as f64;
+    if width <= 0.0 {
+        return vec![HistogramBin {
+            lower: lowest,
+            upper: highest,
+            count: finite.len(),
+        }];
+    }
+    let mut bins: Vec<HistogramBin> = (0..bin_count)
+        .map(|index| HistogramBin {
+            lower: lowest + width * index as f64,
+            upper: if index + 1 == bin_count {
+                highest
+            } else {
+                lowest + width * (index + 1) as f64
+            },
+            count: 0,
+        })
+        .collect();
+    for value in finite {
+        if let Some(index) = bin_index(&bins, value) {
+            bins[index].count += 1;
+        }
+    }
+    bins
+}
+
+pub fn bin_index(bins: &[HistogramBin], value: f64) -> Option<usize> {
+    let first = bins.first()?;
+    let last = bins.last()?;
+    if !(first.lower <= value && value <= last.upper) {
+        return None;
+    }
+    bins.iter()
+        .position(|bin| value < bin.upper)
+        .or(Some(bins.len() - 1))
+}
+
+fn rolling(
+    values: &[f64],
+    window: usize,
+    metric: impl Fn(&[f64]) -> Option<f64>,
+) -> Vec<Option<f64>> {
+    (0..values.len())
+        .map(|end| {
+            if window == 0 || end + 1 < window {
+                None
+            } else {
+                metric(&values[end + 1 - window..=end])
+            }
+        })
+        .collect()
+}
