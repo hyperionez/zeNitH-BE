@@ -291,6 +291,9 @@ async fn mapped_ids_are_used_in_the_path_and_send_the_key_header() {
     assert!(requests[0]
         .to_lowercase()
         .contains(&format!("{DEMO_API_KEY_HEADER}: demo-key-123")));
+    assert!(requests[0]
+        .to_lowercase()
+        .contains("user-agent: zenith-ledger/"));
     assert!(!format!("{coingecko:?}").contains("demo-key-123"));
 }
 
