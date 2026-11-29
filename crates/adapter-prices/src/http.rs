@@ -108,6 +108,7 @@ impl PoliteClient {
         }
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Client::builder()
+            .user_agent(concat!("zenith-ledger/", env!("CARGO_PKG_VERSION")))
             .timeout(limits.timeout)
             .connect_timeout(limits.timeout)
             .redirect(redirect::Policy::none())
