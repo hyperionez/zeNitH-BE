@@ -64,7 +64,7 @@ impl HttpLimits {
         Self {
             timeout: Duration::from_secs(30),
             max_body_bytes: 16 * 1024 * 1024,
-            min_request_interval: Duration::from_millis(2500),
+            min_request_interval: Duration::from_secs(13),
             default_cooldown: Duration::from_secs(60),
             max_cooldown: Duration::from_secs(3600),
         }
