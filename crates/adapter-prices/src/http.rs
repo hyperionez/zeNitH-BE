@@ -71,13 +71,13 @@ impl HttpLimits {
     }
 }
 
-pub(crate) struct Fetched {
+pub struct Fetched {
     pub status: StatusCode,
     pub body: Vec<u8>,
 }
 
 #[derive(Debug)]
-pub(crate) struct PoliteClient {
+pub struct PoliteClient {
     client: Client,
     base_url: Url,
     limits: HttpLimits,
