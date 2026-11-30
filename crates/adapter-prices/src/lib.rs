@@ -12,4 +12,4 @@ pub use coingecko::{
     COINGECKO_PUBLIC_URL, COINGECKO_SOURCE, COIN_DETAIL_MAX_BODY_BYTES, DEMO_API_KEY_HEADER,
     MAX_CHUNK_DAYS, MAX_COIN_CATEGORIES,
 };
-pub use http::{HttpLimits, PriceFetchError};
+pub use http::{Fetched, HttpLimits, PoliteClient, PriceFetchError};
