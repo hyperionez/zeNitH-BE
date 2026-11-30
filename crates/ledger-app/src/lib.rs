@@ -9,10 +9,12 @@ use thiserror::Error;
 
 mod backtest;
 mod categories;
+mod cost_basis;
 mod coverage;
 mod exposure;
 mod in_memory;
 mod market;
+mod news;
 mod performance;
 mod query;
 mod rebalance;
@@ -30,6 +32,7 @@ pub use categories::{
     CategoryRefresh, CategoryRefreshReport, CategorySource, CategoryStore, FetchedCategory,
     StoredCategory, CATEGORY_STALE_AFTER_DAYS, MAX_CATEGORY_LOOKUPS_PER_REFRESH,
 };
+pub use cost_basis::{cost_basis_history, CostBasisPoint};
 pub use coverage::{price_coverage, AssetCoverage};
 pub use exposure::{
     asset_correlations, asset_market_stats, stress_test, AssetMarketStats, AssetShock,
@@ -53,6 +56,7 @@ pub use market::{
     MAX_TARGET_ALLOCATION_ENTRIES, MAX_UNTRUSTED_TEXT_CHARS, PRICE_CEILING, PRICE_DECIMAL_PLACES,
     PRICE_JUMP_RETRY_DELAY, SETTINGS_RATE_DECIMAL_PLACES, STALE_AFTER_HOURS, USD_CASH_ASSET,
 };
+pub use news::{latest_news, NewsArticle, NewsDigest, NewsSource, MAX_NEWS_ARTICLES};
 pub use performance::{
     covered_daily_returns, performance_history, performance_overview, return_attribution,
     AssetAttribution, CarriedPrice, CoveredDailyReturn, DrawdownPoint, MonthlyReturn,
@@ -154,6 +158,9 @@ pub enum AppError {
         kind: PriceFailureKind,
         detail: String,
     },
+
+    #[error("sumber berita gagal: {0}")]
+    NewsSource(String),
 
     #[error("pengaturan tidak sah: {0}")]
     InvalidSettings(String),
