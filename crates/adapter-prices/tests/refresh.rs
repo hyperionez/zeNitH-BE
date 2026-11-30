@@ -5,7 +5,7 @@ use adapter_prices::{BinanceClient, CoinGeckoClient, HttpLimits};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ledger_app::{
     hour_floor, refresh_prices, Clock, FallbackPriceSource, HourlyClose, InMemoryPriceStore,
-    PriceFailureKind, PriceRefreshReport, PriceStore, RefreshOutcome, SystemSleeper,
+    PriceFailureKind, PriceRefreshReport, PriceStore, RefreshOutcome, SystemSleeper, BACKFILL_DAYS,
 };
 use rust_decimal::Decimal;
 use secrecy::SecretString;
@@ -281,4 +281,54 @@ async fn coingecko_fallback_uses_only_mapped_ids_and_never_leaks_the_key() {
     for text in [format!("{unmapped:?}"), format!("{mapped:?}")] {
         assert!(!text.contains("SECRET"), "{text}");
     }
+}
+
+#[tokio::test]
+async fn a_rate_limited_backfill_keeps_its_first_chunks_and_resumes_after_them() {
+    let store = store_with_btc_up_to_date().await;
+    let backfill_start = hour_floor(clock().now()) - Duration::days(BACKFILL_DAYS);
+    let point_ms = (backfill_start + Duration::hours(2)).timestamp_millis();
+    let first_chunk =
+        format!("{{\"prices\":[[{point_ms},1.5]],\"market_caps\":[],\"total_volumes\":[]}}");
+    let coin_ids: BTreeMap<String, String> = [("AAA".to_string(), "alpha-token".to_string())]
+        .into_iter()
+        .collect();
+    let names = vec!["AAA".to_string()];
+    let refresh_with = |server: &MockServer| {
+        let source = CoinGeckoClient::new(&server.base_url, fast_limits(), None).unwrap();
+        let (store, names, coin_ids) = (&store, &names, &coin_ids);
+        async move {
+            refresh_prices(store, &source, &clock(), &SystemSleeper, names, coin_ids)
+                .await
+                .unwrap_or_else(|error| panic!("{error:?}"))
+        }
+    };
+
+    let limited = MockServer::start(vec![
+        MockResponse::json(200, first_chunk),
+        MockResponse::json(429, "{}"),
+    ])
+    .await;
+    let report = refresh_with(&limited).await;
+    let aaa = report
+        .assets
+        .iter()
+        .find(|refresh| refresh.asset == "AAA")
+        .unwrap();
+    assert!(
+        matches!(aaa.outcome, RefreshOutcome::Stored { inserted: 1, .. }),
+        "{report:?}"
+    );
+    assert_eq!(limited.requests().len(), 2);
+    let kept = store.latest_close("AAA").await.unwrap().unwrap();
+
+    let resumed = MockServer::start(vec![MockResponse::json(429, "{}")]).await;
+    refresh_with(&resumed).await;
+    let requests = resumed.requests();
+    assert_eq!(requests.len(), 1);
+    let from = kept.hour_start + Duration::hours(2) - Duration::minutes(10);
+    assert_eq!(
+        query_value(&requests[0], "from"),
+        Some(from.timestamp().to_string())
+    );
 }
