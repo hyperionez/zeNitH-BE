@@ -270,7 +270,12 @@ impl CoinGeckoClient {
                     ("to", to.timestamp().to_string()),
                 ],
             );
-            let fetched = self.http.get(url, self.headers()?).await?;
+            let fetched = match self.http.get(url, self.headers()?).await {
+                Err(PriceFetchError::RateLimited { .. }) if !closes.is_empty() => {
+                    return Ok(Some(closes));
+                }
+                fetched => fetched?,
+            };
             if fetched.status == StatusCode::NOT_FOUND {
                 return Ok(None);
             }
