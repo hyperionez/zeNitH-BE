@@ -1,7 +1,8 @@
 use rust_decimal::Decimal;
 
-use crate::rounding::multiply_usd;
-use crate::{Event, EventType, LedgerError, QUANTITY_DECIMAL_PLACES, USD_DECIMAL_PLACES};
+use crate::{
+    trade_amount, Event, EventType, LedgerError, QUANTITY_DECIMAL_PLACES, USD_DECIMAL_PLACES,
+};
 
 fn invalid_event(seq: u64, reason: &str) -> LedgerError {
     LedgerError::InvalidEvent {
@@ -127,7 +128,7 @@ pub(crate) fn validate_event(event: &Event, earlier_events: &[Event]) -> Result<
                 &format!("fee_usd tidak sah ({fee})"),
             ));
         }
-        if multiply_usd(quantity, price) != Some(event.amount_usd) {
+        if trade_amount(quantity, price) != Some(event.amount_usd) {
             return Err(invalid_event(
                 event.seq,
                 "amount_usd tidak sama dengan quantity x price_usd",

@@ -16,6 +16,10 @@ use validate::validate_event;
 pub const USD_DECIMAL_PLACES: u32 = 8;
 pub const QUANTITY_DECIMAL_PLACES: u32 = 18;
 
+pub fn trade_amount(quantity: Decimal, price: Decimal) -> Option<Decimal> {
+    rounding::multiply_usd(quantity, price)
+}
+
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum LedgerError {
     #[error(
