@@ -14,6 +14,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
 
+mod demo;
+
+pub use demo::{reset_demo, seed_demo, DEMO_DATABASE, DEMO_EVENTS};
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportRecord {
