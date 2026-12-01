@@ -15,6 +15,8 @@ use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{PgConnection, Row};
 
+mod demo;
+
 static MIGRATOR: Migrator = sqlx::migrate!();
 
 const SELECT_APPLIED_MIGRATIONS: &str =
