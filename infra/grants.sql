@@ -3,6 +3,7 @@
 \else
 \set runtime_role ledger_runtime
 \endif
+REVOKE CONNECT, TEMPORARY ON DATABASE :"DBNAME" FROM PUBLIC;
 GRANT CONNECT ON DATABASE :"DBNAME" TO :"runtime_role";
 GRANT USAGE ON SCHEMA public TO :"runtime_role";
 GRANT SELECT ON TABLE _sqlx_migrations TO :"runtime_role";
