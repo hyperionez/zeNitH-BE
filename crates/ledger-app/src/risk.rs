@@ -9,7 +9,7 @@ use crate::market::{PriceStore, SettingsStore, USD_CASH_ASSET};
 use crate::performance::{
     covered_daily_returns, first_needed_day, load_daily_closes, CoveredDailyReturn,
 };
-use crate::valuation::{latest_closes, ledger_state, value_state};
+use crate::valuation::{latest_closes, value_state};
 use crate::{AppError, Clock, LedgerStore};
 
 pub type DailyCloses = BTreeMap<String, BTreeMap<NaiveDate, Decimal>>;
@@ -451,18 +451,15 @@ pub async fn risk_report(
 ) -> Result<RiskReport, AppError> {
     let settings = settings_store.load_settings().await?;
     let through_day = clock.now().date_naive() - Duration::days(1);
-    let stored_events = ledger.load_all().await?;
-    let events: Vec<Event> = stored_events
-        .iter()
-        .map(|stored_event| stored_event.event.clone())
-        .collect();
-    let state = ledger_state(&stored_events)?;
-    let valuation = value_state(&state, &latest_closes(prices, &state).await?, clock.now())?;
+    let projection = ledger.projection().await?;
+    let events = &projection.events;
+    let state = &projection.state;
+    let valuation = value_state(state, &latest_closes(prices, state).await?, clock.now())?;
     let forward_days = window_days(
         through_day,
         window.days().unwrap_or(RiskWindow::FORWARD_FALLBACK_DAYS),
     );
-    let first_day = first_event_day(&events)?
+    let first_day = first_event_day(events)?
         .map(first_needed_day)
         .into_iter()
         .chain(forward_days.first().map(|day| *day - Duration::days(1)))
@@ -478,7 +475,7 @@ pub async fn risk_report(
         .risk_free_rate
         .to_f64()
         .ok_or(Undefined::NotComputable);
-    let daily_returns = covered_daily_returns(&events, &closes, through_day)?;
+    let daily_returns = covered_daily_returns(events, &closes, through_day)?;
     let forward = risk_free_rate.clone().and_then(|risk_free_rate| {
         forward_risk(
             &valuation,
