@@ -4,7 +4,7 @@ use std::fmt::Display;
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use ledger_app::{
     day_start, AppError, AssetCategory, CategoryStore, EventFilter, EventPage, EventView,
-    ExportedEvent, FetchedCategory, HourRange, HourlyClose, LedgerExport, LedgerReader,
+    ExportedEvent, FetchedCategory, HourRange, HourlyClose, LedgerExport, LedgerHead, LedgerReader,
     LedgerStore, PageRequest, PriceInterval, PricePoint, PriceStore, Settings, SettingsStore,
     StoredCategory, StoredEvent, DAILY_CLOSE_HOUR,
 };
@@ -64,6 +64,8 @@ const SELECT_ALL_EVENTS: &str =
     "SELECT seq, event_id, type::text AS event_type, occurred_at, recorded_at, \
      asset, quantity, price_usd, amount_usd, fee_usd, source, note, reverses_seq, \
      salt, leaf_hash, chain_hash FROM events ORDER BY seq";
+
+const SELECT_HEAD: &str = "SELECT seq, chain_hash FROM events ORDER BY seq DESC LIMIT 1";
 
 const SELECT_EXPORTED_EVENTS: &str =
     "SELECT seq, event_id, type::text AS event_type, occurred_at, recorded_at,      asset, quantity, price_usd, amount_usd, fee_usd, source, note, reverses_seq,      hash_version, salt, leaf_hash, chain_hash FROM events ORDER BY seq";
@@ -197,6 +199,20 @@ impl LedgerStore for PostgresLedgerStore {
     async fn load_all(&self) -> Result<Vec<StoredEvent>, AppError> {
         let mut connection = self.pool.acquire().await.map_err(store_error)?;
         load_events(&mut connection).await
+    }
+
+    async fn head(&self) -> Result<Option<LedgerHead>, AppError> {
+        let row = sqlx::query(SELECT_HEAD)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(store_error)?;
+        row.map(|row| {
+            Ok(LedgerHead {
+                seq: from_database_seq(row.try_get("seq").map_err(store_error)?)?,
+                chain_hash: row.try_get("chain_hash").map_err(store_error)?,
+            })
+        })
+        .transpose()
     }
 
     async fn append_with<F>(&self, build_next: F) -> Result<StoredEvent, AppError>
