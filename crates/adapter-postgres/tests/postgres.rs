@@ -1,12 +1,14 @@
 use std::str::FromStr;
+use std::sync::Arc;
 
 use adapter_postgres::PostgresLedgerStore;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ledger_app::{
-    event_detail, ledger_summary, list_events, preview_event, preview_reversal, record_event,
-    reverse_event, verify_history, AppError, DraftRejection, EventDraft, EventFilter,
-    InMemoryLedgerStore, LedgerReader, LedgerStore, LedgerSummary, OsSaltSource, PageRequest,
-    PageSize, StoredEvent, SystemClock, MANUAL_SOURCE,
+    current_state, event_detail, ledger_summary, list_events, preview_event, preview_reversal,
+    record_event, reverse_event, verify_history, AppError, CacheStats, CachedLedgerStore,
+    DraftRejection, EventDraft, EventFilter, InMemoryLedgerStore, LedgerHead, LedgerReader,
+    LedgerStore, LedgerSummary, OsSaltSource, PageRequest, PageSize, StoredEvent, SystemClock,
+    MANUAL_SOURCE,
 };
 use ledger_core::{Event, EventType, LedgerError};
 use ledger_hash::{canonical_payload, chain_hash, leaf_hash, Hash, GENESIS_HASH};
@@ -756,6 +758,89 @@ async fn schema_check_reports_a_database_behind_the_application() {
         database.store.applied_versions().await.unwrap(),
         (1..=latest).collect::<Vec<_>>()
     );
+
+    database.drop_database().await;
+}
+
+#[tokio::test]
+async fn head_tracks_the_last_stored_event() {
+    let Some(database) = TestDatabase::create().await else {
+        return;
+    };
+    assert_eq!(database.store.head().await.unwrap(), None);
+
+    for seq in 1..=3 {
+        record_event(
+            &database.store,
+            &SystemClock,
+            &OsSaltSource,
+            seed_draft(seq),
+        )
+        .await
+        .unwrap();
+    }
+    let last = database.store.load_all().await.unwrap().pop().unwrap();
+    assert_eq!(
+        database.store.head().await.unwrap(),
+        Some(LedgerHead {
+            seq: 3,
+            chain_hash: last.chain_hash,
+        })
+    );
+
+    database.drop_database().await;
+}
+
+#[tokio::test]
+async fn cached_store_follows_other_writers_and_never_hides_tampering() {
+    let Some(database) = TestDatabase::create().await else {
+        return;
+    };
+    let cached = CachedLedgerStore::new(database.store.clone());
+    for seq in 1..=3 {
+        record_event(&cached, &SystemClock, &OsSaltSource, seed_draft(seq))
+            .await
+            .unwrap();
+    }
+
+    let first = cached.projection().await.unwrap();
+    let second = cached.projection().await.unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(cached.stats(), CacheStats { hits: 1, misses: 1 });
+
+    record_event(&database.store, &SystemClock, &OsSaltSource, seed_draft(4))
+        .await
+        .unwrap();
+    let after = cached.projection().await.unwrap();
+    assert_eq!(after.event_count, 4);
+    assert_eq!(after.state, current_state(&database.store).await.unwrap());
+    assert_eq!(cached.stats(), CacheStats { hits: 1, misses: 2 });
+
+    for statement in [
+        "ALTER TABLE events DISABLE TRIGGER USER",
+        "UPDATE events SET note = 'diubah diam-diam' WHERE seq = 2",
+        "ALTER TABLE events ENABLE TRIGGER USER",
+    ] {
+        sqlx::query(statement)
+            .execute(&database.pool)
+            .await
+            .unwrap();
+    }
+    assert!(Arc::ptr_eq(&after, &cached.projection().await.unwrap()));
+    assert!(matches!(
+        verify_history(&cached).await,
+        Err(AppError::Tampered { seq: 2, .. })
+    ));
+
+    cached.clear().await;
+    assert!(matches!(
+        cached.projection().await,
+        Err(AppError::Tampered { seq: 2, .. })
+    ));
+    assert!(matches!(
+        current_state(&database.store).await,
+        Err(AppError::Tampered { seq: 2, .. })
+    ));
 
     database.drop_database().await;
 }
