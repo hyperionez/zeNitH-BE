@@ -5,7 +5,7 @@ use chrono::{DateTime, Duration, NaiveDate, Utc};
 use crate::market::{
     validate_asset_symbol, HourlyClose, PriceStore, SettingsStore, BACKFILL_DAYS, USD_CASH_ASSET,
 };
-use crate::valuation::{held_assets, ledger_state};
+use crate::valuation::held_assets;
 use crate::{AppError, Clock, LedgerStore};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,8 +31,10 @@ pub async fn price_coverage(
     clock: &impl Clock,
 ) -> Result<Vec<AssetCoverage>, AppError> {
     let settings = settings_store.load_settings().await?;
-    let state = ledger_state(&ledger.load_all().await?)?;
-    let held: BTreeSet<&String> = held_assets(&state).map(|(asset, _)| asset).collect();
+    let projection = ledger.projection().await?;
+    let held: BTreeSet<&String> = held_assets(&projection.state)
+        .map(|(asset, _)| asset)
+        .collect();
     let assets: BTreeSet<String> = held
         .iter()
         .map(|asset| (*asset).clone())
