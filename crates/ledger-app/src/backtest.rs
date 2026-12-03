@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Duration, NaiveDate};
-use ledger_core::Event;
 use rust_decimal::{Decimal, RoundingStrategy};
 
 use crate::market::{validate_target_allocation, PriceStore, USD_CASH_ASSET};
@@ -66,12 +65,7 @@ pub async fn allocation_backtest(
     let through_day = clock.now().date_naive() - Duration::days(1);
     let days = window_days(through_day, window.days());
     let first_day = days.first().copied().unwrap_or(through_day);
-    let events: Vec<Event> = ledger
-        .load_all()
-        .await?
-        .into_iter()
-        .map(|stored_event| stored_event.event)
-        .collect();
+    let events = ledger.events().await?;
     let weighted: BTreeMap<&str, Decimal> = target
         .iter()
         .filter(|(asset, weight)| **weight > Decimal::ZERO && *asset != USD_CASH_ASSET)
