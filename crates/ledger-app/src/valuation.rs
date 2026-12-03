@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use futures_util::stream::{self, StreamExt};
-use ledger_core::{replay, LedgerState, USD_DECIMAL_PLACES};
+use ledger_core::{LedgerState, USD_DECIMAL_PLACES};
 use rust_decimal::{Decimal, RoundingStrategy};
 
 use crate::market::{
@@ -14,7 +14,7 @@ use crate::market::{
     MAX_PRICE_JUMP_RATIO, PRICE_CEILING, PRICE_DECIMAL_PLACES, PRICE_JUMP_RETRY_DELAY,
     STALE_AFTER_HOURS, USD_CASH_ASSET,
 };
-use crate::{AppError, Clock, LedgerStore, Sleeper, StoredEvent};
+use crate::{AppError, Clock, LedgerStore, Sleeper};
 
 const PRICE_JUMP_RETRIES: u32 = 2;
 
@@ -561,14 +561,6 @@ fn add_usd(left: Decimal, right: Decimal) -> Result<Decimal, AppError> {
         .ok_or_else(|| AppError::InvalidQuery("total nilai melampaui batas desimal".to_string()))
 }
 
-pub(crate) fn ledger_state(stored_events: &[StoredEvent]) -> Result<LedgerState, AppError> {
-    let events: Vec<_> = stored_events
-        .iter()
-        .map(|stored_event| stored_event.event.clone())
-        .collect();
-    Ok(replay(&events)?)
-}
-
 pub(crate) async fn latest_closes(
     prices: &impl PriceStore,
     state: &LedgerState,
@@ -590,9 +582,9 @@ pub async fn valuation(
     prices: &impl PriceStore,
     clock: &impl Clock,
 ) -> Result<Valuation, AppError> {
-    let state = ledger_state(&ledger.load_all().await?)?;
-    let latest = latest_closes(prices, &state).await?;
-    let mut valued = value_state(&state, &latest, clock.now())?;
+    let projection = ledger.projection().await?;
+    let latest = latest_closes(prices, &projection.state).await?;
+    let mut valued = value_state(&projection.state, &latest, clock.now())?;
     let (listed, dust): (Vec<HoldingValuation>, Vec<HoldingValuation>) = valued
         .holdings
         .into_iter()
