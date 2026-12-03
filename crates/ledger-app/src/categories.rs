@@ -4,7 +4,7 @@ use std::future::Future;
 use chrono::{DateTime, Duration, Utc};
 
 use crate::market::{validate_coin_id, PriceFailureKind, SettingsStore, USD_CASH_ASSET};
-use crate::valuation::{failure_kind, held_assets, ledger_state};
+use crate::valuation::{failure_kind, held_assets};
 use crate::{AppError, Clock, LedgerStore};
 
 pub const CATEGORY_STALE_AFTER_DAYS: i64 = 7;
@@ -204,11 +204,12 @@ pub async fn refresh_categories(
     clock: &impl Clock,
 ) -> Result<CategoryRefreshReport, AppError> {
     let now = clock.now();
-    let state = ledger_state(&ledger.load_all().await?)?;
+    let projection = ledger.projection().await?;
+    let state = &projection.state;
     let settings = settings_store.load_settings().await?;
     let stored = category_store.load_categories().await?;
     let stale_before = now - Duration::days(CATEGORY_STALE_AFTER_DAYS);
-    let mut due: Vec<(Option<DateTime<Utc>>, &String)> = held_assets(&state)
+    let mut due: Vec<(Option<DateTime<Utc>>, &String)> = held_assets(state)
         .map(|(asset, _)| asset)
         .filter(|asset| *asset != USD_CASH_ASSET)
         .filter(|asset| {
