@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use ledger_core::{Event, EventType};
+use ledger_core::EventType;
 use rust_decimal::Decimal;
 
 use crate::market::validate_asset_symbol;
@@ -22,14 +22,7 @@ pub async fn cost_basis_history(
     asset: &str,
 ) -> Result<Vec<CostBasisPoint>, AppError> {
     validate_asset_symbol(asset)?;
-    let events: Vec<Event> = ledger
-        .load_all()
-        .await?
-        .into_iter()
-        .map(|stored_event| stored_event.event)
-        .collect();
-    ledger_core::replay(&events)?;
-    let dated_events = effective_events(&events)?;
+    let dated_events = effective_events(&ledger.events().await?)?;
     let mut history = Vec::new();
     for (index, (_, event)) in dated_events.iter().enumerate() {
         let (Some(occurred_at), Some(quantity)) = (event.occurred_at, event.quantity) else {
