@@ -7,7 +7,7 @@ use rust_decimal::{Decimal, RoundingStrategy};
 use crate::market::{
     validate_target_allocation, PriceStore, SettingsStore, STALE_AFTER_HOURS, USD_CASH_ASSET,
 };
-use crate::valuation::{latest_closes, ledger_state, round_usd, value_state, HoldingValuation};
+use crate::valuation::{latest_closes, round_usd, value_state, HoldingValuation};
 use crate::{AppError, Clock, LedgerStore};
 
 pub const REBALANCE_QUANTITY_DECIMAL_PLACES: u32 = 8;
@@ -139,8 +139,9 @@ pub async fn rebalance_plan(
     let targets = settings_store.load_settings().await?.target_allocation;
     validate_target_allocation(&targets)?;
     let now = clock.now();
-    let state = ledger_state(&ledger.load_all().await?)?;
-    let valued = value_state(&state, &latest_closes(prices, &state).await?, now)?;
+    let projection = ledger.projection().await?;
+    let state = &projection.state;
+    let valued = value_state(state, &latest_closes(prices, state).await?, now)?;
     let total = valued.priced_value;
     let holdings: BTreeMap<&str, &HoldingValuation> = valued
         .holdings
