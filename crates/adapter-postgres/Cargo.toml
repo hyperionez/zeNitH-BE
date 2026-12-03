@@ -19,5 +19,9 @@ uuid.workspace = true
 [dev-dependencies]
 tokio.workspace = true
 
+[[bench]]
+name = "postgres_cache"
+harness = false
+
 [lints]
 workspace = true
