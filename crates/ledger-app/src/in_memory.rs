@@ -13,8 +13,8 @@ use crate::market::{
     SettingsStore, DAILY_CLOSE_HOUR,
 };
 use crate::{
-    AppError, EventFilter, EventPage, EventView, ExportedEvent, LedgerExport, LedgerReader,
-    LedgerStore, PageRequest, StoredEvent,
+    AppError, EventFilter, EventPage, EventView, ExportedEvent, LedgerExport, LedgerHead,
+    LedgerReader, LedgerStore, PageRequest, StoredEvent,
 };
 
 #[derive(Debug, Default)]
@@ -33,6 +33,13 @@ impl InMemoryLedgerStore {
 impl LedgerStore for InMemoryLedgerStore {
     async fn load_all(&self) -> Result<Vec<StoredEvent>, AppError> {
         Ok(self.locked()?.clone())
+    }
+
+    async fn head(&self) -> Result<Option<LedgerHead>, AppError> {
+        Ok(self.locked()?.last().map(|head_event| LedgerHead {
+            seq: head_event.event.seq,
+            chain_hash: head_event.chain_hash,
+        }))
     }
 
     async fn append_with<F>(&self, build_next: F) -> Result<StoredEvent, AppError>
