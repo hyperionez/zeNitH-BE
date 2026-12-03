@@ -276,12 +276,12 @@ pub async fn performance_overview(
         yesterday,
     )
     .await?;
-    let now_state = ledger_core::replay(&history.events)?;
-    let latest = latest_closes(prices, &now_state).await?;
+    let now_state = &history.projection.state;
+    let latest = latest_closes(prices, now_state).await?;
     let latest_price = |asset: &str| latest.get(asset).map(|close| close.close);
-    let value_now = estimated_value(&now_state, latest_price)
+    let value_now = estimated_value(now_state, latest_price)
         .map_err(|reason| AppError::InvalidQuery(format!("nilai portofolio: {reason:?}")))?;
-    let held_at_cost: Vec<String> = held_assets(&now_state)
+    let held_at_cost: Vec<String> = held_assets(now_state)
         .map(|(asset, _)| asset)
         .filter(|asset| *asset != USD_CASH_ASSET && !latest.contains_key(*asset))
         .cloned()
@@ -304,22 +304,22 @@ pub async fn performance_overview(
         .await?
         .map(|close| close.close);
     let end = PeriodEnd {
-        state: &now_state,
+        state: now_state,
         value: value_now,
         benchmark_price: benchmark_now,
         today,
     };
-    let steps = covered_steps(&history.events, &history.closes, yesterday)?;
+    let steps = covered_steps(&history.projection.events, &history.closes, yesterday)?;
     let closes = &history.closes;
     let yesterday_state = replay_through(&history.dated_events, yesterday);
     let final_return = yesterday_state.clone().and_then(|before| {
         let pair = pair_values(
             &before,
-            &now_state,
+            now_state,
             as_of_price(closes, yesterday),
             latest_price,
         )?;
-        pair_return(&pair, capital_flow(&before, &now_state)?)
+        pair_return(&pair, capital_flow(&before, now_state)?)
     });
     let mut periods = vec![day_performance(prices, &history, &end, &benchmark_asset, now).await?];
     let inception_start = first_day - Duration::days(1);

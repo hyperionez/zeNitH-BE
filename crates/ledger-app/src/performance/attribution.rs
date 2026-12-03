@@ -35,7 +35,7 @@ pub async fn return_attribution(
 ) -> Result<ReturnAttribution, AppError> {
     let through_day = clock.now().date_naive() - Duration::days(1);
     let history = ledger_history(ledger, prices, &[], through_day).await?;
-    let steps = covered_steps(&history.events, &history.closes, through_day)?;
+    let steps = covered_steps(&history.projection.events, &history.closes, through_day)?;
     let mut contributions: BTreeMap<String, f64> = BTreeMap::new();
     let mut growth = 1.0;
     let mut sum_of_returns = 0.0;

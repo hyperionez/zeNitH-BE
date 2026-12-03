@@ -137,7 +137,7 @@ pub async fn performance_history(
         through_day,
     )
     .await?;
-    let steps = covered_steps(&history.events, &history.closes, through_day)?;
+    let steps = covered_steps(&history.projection.events, &history.closes, through_day)?;
     let all_returns = defined_returns(steps.iter());
     let window_returns = defined_returns(
         steps

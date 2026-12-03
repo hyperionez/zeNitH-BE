@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use ledger_core::Event;
@@ -9,7 +10,7 @@ use crate::market::{
     hour_floor, validate_asset_symbol, HourRange, PriceInterval, PriceStore, USD_CASH_ASSET,
 };
 use crate::risk::{effective_events, DailyCloses};
-use crate::{AppError, LedgerStore};
+use crate::{AppError, LedgerProjection, LedgerStore};
 
 pub(crate) async fn load_daily_closes(
     prices: &impl PriceStore,
@@ -64,7 +65,7 @@ pub(crate) async fn hourly_close_as_of(
 }
 
 pub(super) struct LedgerHistory {
-    pub(super) events: Vec<Event>,
+    pub(super) projection: Arc<LedgerProjection>,
     pub(super) dated_events: Vec<(NaiveDate, Event)>,
     pub(super) first_day: Option<NaiveDate>,
     pub(super) closes: DailyCloses,
@@ -76,15 +77,11 @@ pub(super) async fn ledger_history(
     extra_assets: &[String],
     through_day: NaiveDate,
 ) -> Result<LedgerHistory, AppError> {
-    let events: Vec<Event> = ledger
-        .load_all()
-        .await?
-        .into_iter()
-        .map(|stored_event| stored_event.event)
-        .collect();
-    let dated_events = effective_events(&events)?;
+    let projection = ledger.projection().await?;
+    let dated_events = effective_events(&projection.events)?;
     let first_day = dated_events.iter().map(|(day, _)| *day).min();
-    let assets: BTreeSet<String> = events
+    let assets: BTreeSet<String> = projection
+        .events
         .iter()
         .filter_map(|event| event.asset.clone())
         .chain(extra_assets.iter().cloned())
@@ -96,7 +93,7 @@ pub(super) async fn ledger_history(
         None => DailyCloses::new(),
     };
     Ok(LedgerHistory {
-        events,
+        projection,
         dated_events,
         first_day,
         closes,
