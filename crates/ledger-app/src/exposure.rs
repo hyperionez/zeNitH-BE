@@ -12,9 +12,7 @@ use crate::performance::{
     DAY_REFERENCE_MAX_AGE_HOURS, MONTH_REFERENCE_MAX_AGE_HOURS, WEEK_REFERENCE_MAX_AGE_HOURS,
 };
 use crate::risk::{effective_events, window_days, DailyCloses, RiskWindow, Undefined};
-use crate::valuation::{
-    held_assets, holding_value, latest_closes, ledger_state, round_usd, value_state,
-};
+use crate::valuation::{held_assets, holding_value, latest_closes, round_usd, value_state};
 use crate::{AppError, Clock, LedgerStore, Valuation};
 
 pub const MAX_CORRELATION_ASSETS: usize = 20;
@@ -59,11 +57,10 @@ async fn current_valuation(
     ledger: &impl LedgerStore,
     prices: &impl PriceStore,
     clock: &impl Clock,
-) -> Result<(ledger_core::LedgerState, Valuation), AppError> {
-    let state = ledger_state(&ledger.load_all().await?)?;
-    let latest = latest_closes(prices, &state).await?;
-    let valued = value_state(&state, &latest, clock.now())?;
-    Ok((state, valued))
+) -> Result<Valuation, AppError> {
+    let projection = ledger.projection().await?;
+    let latest = latest_closes(prices, &projection.state).await?;
+    value_state(&projection.state, &latest, clock.now())
 }
 
 fn overflow() -> AppError {
@@ -114,15 +111,10 @@ pub async fn asset_market_stats(
     clock: &impl Clock,
 ) -> Result<Vec<AssetMarketStats>, AppError> {
     let settings = settings_store.load_settings().await?;
-    let events: Vec<Event> = ledger
-        .load_all()
-        .await?
-        .into_iter()
-        .map(|stored_event| stored_event.event)
-        .collect();
-    let state = ledger_core::replay(&events)?;
-    let dated_events = effective_events(&events)?;
-    let day = day_start_snapshot(prices, &dated_events, &state, &[], clock.now()).await?;
+    let projection = ledger.projection().await?;
+    let state = &projection.state;
+    let dated_events = effective_events(&projection.events)?;
+    let day = day_start_snapshot(prices, &dated_events, state, &[], clock.now()).await?;
     let mut window_trades: BTreeMap<&String, Decimal> = BTreeMap::new();
     for (_, event) in &dated_events {
         if occurred_before(event, day.start) {
@@ -139,7 +131,7 @@ pub async fn asset_market_stats(
         .clone()
         .ok()
         .filter(|value| *value > Decimal::ZERO);
-    let assets: BTreeSet<String> = held_assets(&state)
+    let assets: BTreeSet<String> = held_assets(state)
         .map(|(asset, _)| asset.clone())
         .chain(
             start_state
@@ -153,7 +145,7 @@ pub async fn asset_market_stats(
         .collect();
     let mut stats = Vec::with_capacity(assets.len());
     for asset in assets {
-        let end_quantity = quantity_of(&state, &asset);
+        let end_quantity = quantity_of(state, &asset);
         let latest = if validate_asset_symbol(&asset).is_ok() {
             prices.latest_close(&asset).await?
         } else {
@@ -233,7 +225,7 @@ pub async fn asset_correlations(
         )));
     }
     let settings = settings_store.load_settings().await?;
-    let (_, valued) = current_valuation(ledger, prices, clock).await?;
+    let valued = current_valuation(ledger, prices, clock).await?;
     let mut ranked: Vec<(&String, Decimal)> = valued
         .holdings
         .iter()
@@ -464,7 +456,7 @@ pub async fn stress_test(
 ) -> Result<StressReport, AppError> {
     let settings = settings_store.load_settings().await?;
     let benchmark_asset = settings.benchmark_asset;
-    let (_, valued) = current_valuation(ledger, prices, clock).await?;
+    let valued = current_valuation(ledger, prices, clock).await?;
     let categories = asset_categories(category_store).await?;
     let mut rows = exposures(&valued, &categories, &benchmark_asset)?;
     let through_day = clock.now().date_naive() - Duration::days(1);
