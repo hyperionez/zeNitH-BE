@@ -1,13 +1,15 @@
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use ledger_core::{Event, EventType, LedgerError};
+use ledger_core::{Event, EventType, LedgerError, LedgerState};
 use ledger_hash::{Hash, HashError};
 use rust_decimal::Decimal;
 use thiserror::Error;
 
 mod backtest;
+mod cache;
 mod categories;
 mod cost_basis;
 mod coverage;
@@ -27,6 +29,7 @@ pub use backtest::{
     allocation_backtest, AllocationBacktest, BacktestPoint, BacktestWindow, BACKTEST_BASE_INDEX,
     BACKTEST_INDEX_DECIMAL_PLACES,
 };
+pub use cache::{CacheStats, CachedLedgerStore};
 pub use categories::{
     asset_categories, classify_coin_categories, refresh_categories, AssetCategory, CategoryOutcome,
     CategoryRefresh, CategoryRefreshReport, CategorySource, CategoryStore, FetchedCategory,
@@ -181,8 +184,61 @@ pub trait SaltSource: Send + Sync {
     fn next_salt(&self) -> Result<Hash, AppError>;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedgerHead {
+    pub seq: u64,
+    pub chain_hash: Hash,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerProjection {
+    pub head: Option<LedgerHead>,
+    pub event_count: u64,
+    pub state: LedgerState,
+    pub events: Arc<[Event]>,
+}
+
+impl LedgerProjection {
+    pub fn from_stored(stored_events: Vec<StoredEvent>) -> Result<Self, AppError> {
+        use_cases::verify_links(&stored_events)?;
+        let head = stored_events.last().map(|head_event| LedgerHead {
+            seq: head_event.event.seq,
+            chain_hash: head_event.chain_hash,
+        });
+        let event_count = u64::try_from(stored_events.len()).unwrap_or(u64::MAX);
+        let events: Arc<[Event]> = stored_events
+            .into_iter()
+            .map(|stored_event| stored_event.event)
+            .collect();
+        let state = ledger_core::replay(&events)?;
+        Ok(Self {
+            head,
+            event_count,
+            state,
+            events,
+        })
+    }
+}
+
 pub trait LedgerStore: Send + Sync {
     fn load_all(&self) -> impl Future<Output = Result<Vec<StoredEvent>, AppError>> + Send;
+
+    fn head(&self) -> impl Future<Output = Result<Option<LedgerHead>, AppError>> + Send {
+        async move {
+            Ok(self.load_all().await?.last().map(|head_event| LedgerHead {
+                seq: head_event.event.seq,
+                chain_hash: head_event.chain_hash,
+            }))
+        }
+    }
+
+    fn projection(&self) -> impl Future<Output = Result<Arc<LedgerProjection>, AppError>> + Send {
+        async move { LedgerProjection::from_stored(self.load_all().await?).map(Arc::new) }
+    }
+
+    fn events(&self) -> impl Future<Output = Result<Arc<[Event]>, AppError>> + Send {
+        async move { Ok(Arc::clone(&self.projection().await?.events)) }
+    }
 
     fn append_with<F>(
         &self,

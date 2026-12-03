@@ -19,10 +19,12 @@ fn ledger_events(stored_events: &[StoredEvent]) -> Vec<Event> {
         .collect()
 }
 
+fn event_count(length: usize) -> u64 {
+    u64::try_from(length).unwrap_or(u64::MAX)
+}
+
 fn sequence_number(position: usize) -> u64 {
-    u64::try_from(position)
-        .unwrap_or(u64::MAX)
-        .saturating_add(1)
+    event_count(position).saturating_add(1)
 }
 
 fn rejected(reason: impl Into<DraftRejection>) -> AppError {
@@ -145,12 +147,12 @@ pub async fn preview_event(
     Ok(EventPreview {
         before: summarize(
             &admitted.state_before,
-            stored_events.len(),
+            event_count(stored_events.len()),
             chain_head(&stored_events),
         ),
         after: summarize(
             &admitted.state_after,
-            stored_events.len().saturating_add(1),
+            event_count(stored_events.len()).saturating_add(1),
             None,
         ),
     })
@@ -167,21 +169,19 @@ pub async fn preview_reversal(
 }
 
 pub async fn current_state(store: &impl LedgerStore) -> Result<LedgerState, AppError> {
-    let stored_events = store.load_all().await?;
-    Ok(replay(&ledger_events(&stored_events))?)
+    Ok(store.projection().await?.state.clone())
 }
 
 pub async fn ledger_summary(store: &impl LedgerStore) -> Result<LedgerSummary, AppError> {
-    let stored_events = store.load_all().await?;
-    let state = replay(&ledger_events(&stored_events))?;
+    let projection = store.projection().await?;
     Ok(summarize(
-        &state,
-        stored_events.len(),
-        chain_head(&stored_events),
+        &projection.state,
+        projection.event_count,
+        projection.head.map(|head| (head.seq, head.chain_hash)),
     ))
 }
 
-fn summarize(state: &LedgerState, event_count: usize, head: Option<(u64, Hash)>) -> LedgerSummary {
+fn summarize(state: &LedgerState, event_count: u64, head: Option<(u64, Hash)>) -> LedgerSummary {
     LedgerSummary {
         cash: state.cash,
         capital: state.capital,
@@ -191,7 +191,7 @@ fn summarize(state: &LedgerState, event_count: usize, head: Option<(u64, Hash)>)
             .iter()
             .map(|(asset, position)| PositionView::from_position(asset, position))
             .collect(),
-        event_count: u64::try_from(event_count).unwrap_or(u64::MAX),
+        event_count,
         head,
     }
 }
@@ -233,6 +233,11 @@ pub fn verify_stored_events(
 }
 
 fn verify_chain(stored_events: &[StoredEvent]) -> Result<LedgerState, AppError> {
+    verify_links(stored_events)?;
+    Ok(replay(&ledger_events(stored_events))?)
+}
+
+pub(crate) fn verify_links(stored_events: &[StoredEvent]) -> Result<(), AppError> {
     let mut previous_chain_hash = GENESIS_HASH;
 
     for (position, stored_event) in stored_events.iter().enumerate() {
@@ -261,5 +266,5 @@ fn verify_chain(stored_events: &[StoredEvent]) -> Result<LedgerState, AppError> 
         previous_chain_hash = stored_event.chain_hash;
     }
 
-    Ok(replay(&ledger_events(stored_events))?)
+    Ok(())
 }
