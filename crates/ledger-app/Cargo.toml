@@ -22,5 +22,9 @@ uuid.workspace = true
 proptest.workspace = true
 tokio.workspace = true
 
+[[bench]]
+name = "projection_cache"
+harness = false
+
 [lints]
 workspace = true
