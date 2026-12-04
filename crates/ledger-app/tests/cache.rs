@@ -5,13 +5,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use ledger_app::{
-    allocation_backtest, asset_correlations, asset_market_stats, cost_basis_history, current_state,
-    daily_close_hour, ledger_summary, performance_history, performance_overview, price_coverage,
-    rebalance_plan, record_event, return_attribution, reverse_event, risk_report, stress_test,
-    update_settings, valuation, verify_history, AppError, BacktestWindow, CacheStats,
-    CachedLedgerStore, Clock, EventDraft, HourlyClose, InMemoryCategoryStore, InMemoryLedgerStore,
-    InMemoryPriceStore, InMemorySettingsStore, LedgerHead, LedgerStore, PriceStore, RiskWindow,
-    SaltSource, Settings, StoredEvent,
+    allocation_backtest, asset_correlations, asset_market_stats, clear_llm_cache,
+    cost_basis_history, current_state, daily_close_hour, ledger_summary, performance_history,
+    performance_overview, price_coverage, rebalance_plan, record_event, return_attribution,
+    reverse_event, risk_report, stress_test, update_settings, valuation, verify_history, AppError,
+    BacktestWindow, CacheStats, CachedAnswer, CachedLedgerStore, Clock, EventDraft, HourlyClose,
+    InMemoryCategoryStore, InMemoryLedgerStore, InMemoryLlmStore, InMemoryPriceStore,
+    InMemorySettingsStore, LedgerHead, LedgerStore, LlmCacheStore, LlmCall, LlmCallStatus,
+    LlmCallStore, LlmOperation, PriceStore, RiskWindow, SaltSource, Settings, StoredEvent,
 };
 use ledger_core::{EventType, LedgerError};
 use ledger_hash::{canonical_payload, chain_hash, leaf_hash, Hash, GENESIS_HASH};
@@ -850,4 +851,52 @@ async fn every_read_use_case_matches_the_uncached_store() {
 
     assert_eq!(cached.inner().loads(), 1);
     assert_eq!(cached.stats().misses, 1);
+}
+
+#[tokio::test]
+async fn llm_stores_pass_through_the_cache() {
+    let store = CachedLedgerStore::new(InMemoryLlmStore::default());
+    let created_at = Utc
+        .with_ymd_and_hms(2026, 6, 1, 8, 0, 0)
+        .single()
+        .unwrap_or_else(|| panic!("nilai kosong"));
+    let answer = CachedAnswer {
+        key: [7; 32],
+        intent: "portfolio_summary".to_string(),
+        params: serde_json::json!({}),
+        data_version: [1; 32],
+        model: "fake-model".to_string(),
+        answer: serde_json::json!({ "markdown": "Jawaban." }),
+        created_at,
+    };
+    let call = LlmCall {
+        id: uuid::Uuid::from_u128(5),
+        created_at,
+        provider: "fake".to_string(),
+        model: "fake-model".to_string(),
+        operation: LlmOperation::Chat,
+        effort: None,
+        cache_hit: false,
+        input_tokens: Some(10),
+        output_tokens: Some(4),
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+        latency_ms: Some(120),
+        status: LlmCallStatus::Ok,
+    };
+
+    store.put_cached(&answer).await.unwrap();
+    store.insert_call(&call).await.unwrap();
+
+    assert_eq!(
+        store.get_cached(&answer.key).await.unwrap(),
+        Some(answer.clone())
+    );
+    assert_eq!(store.inner().calls().unwrap(), vec![call]);
+    assert_eq!(
+        store.telemetry(created_at).await.unwrap(),
+        store.inner().telemetry(created_at).await.unwrap()
+    );
+    assert_eq!(clear_llm_cache(&store).await.unwrap(), 1);
+    assert!(store.inner().cached().unwrap().is_empty());
 }
