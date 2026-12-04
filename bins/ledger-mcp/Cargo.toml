@@ -1,0 +1,26 @@
+[package]
+name = "ledger-mcp"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+adapter-postgres.workspace = true
+adapter-secrets.workspace = true
+ledger-app.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio = { workspace = true, features = ["io-std", "io-util"] }
+
+[dev-dependencies]
+chrono.workspace = true
+ledger-core.workspace = true
+rust_decimal.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
