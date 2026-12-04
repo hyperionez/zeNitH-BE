@@ -122,7 +122,7 @@ async fn update_delete_and_truncate_are_rejected() {
     for statement in [
         "UPDATE events SET note = 'diubah' WHERE seq = 1",
         "DELETE FROM events WHERE seq = 1",
-        "TRUNCATE events",
+        "TRUNCATE events CASCADE",
     ] {
         let error = sqlx::query(statement)
             .execute(&database.pool)
@@ -133,6 +133,18 @@ async fn update_delete_and_truncate_are_rejected() {
             "{statement}: {error}"
         );
     }
+    let plain_truncate = sqlx::query("TRUNCATE events")
+        .execute(&database.pool)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        plain_truncate
+            .as_database_error()
+            .and_then(|database_error| database_error.code())
+            .as_deref(),
+        Some("0A000"),
+        "{plain_truncate}"
+    );
     assert_eq!(database.store.load_all().await.unwrap().len(), 1);
 
     database.drop_database().await;
@@ -730,7 +742,7 @@ async fn schema_check_reports_a_database_behind_the_application() {
         .map(|migration| migration.version)
         .max()
         .unwrap();
-    assert_eq!(latest, 7);
+    assert_eq!(latest, 8);
 
     let unmigrated = database.store.ensure_schema_current().await;
     assert!(
