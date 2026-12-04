@@ -65,6 +65,36 @@ async fn market_stats_cover_held_target_and_benchmark_assets_with_24h_contributi
     assert_eq!(benchmark.pnl_24h_usd, None);
 }
 
+#[tokio::test]
+async fn a_live_close_in_the_current_hour_measures_the_change_from_the_same_start_as_the_pnl() {
+    let ledger = ledger_with(vec![
+        deposit("1000", june(1)),
+        buy("AAA", "10", "100", june(1)),
+    ])
+    .await;
+    let prices = InMemoryPriceStore::default();
+    seed_hourly(
+        &prices,
+        "AAA",
+        &[
+            (at_hour(june(27), 11), "100"),
+            (at_hour(june(27), 12), "120"),
+            (at_hour(june(28), 12), "105"),
+        ],
+    )
+    .await;
+    let settings = settings_with("BTC", &[], &[]).await;
+
+    let stats = asset_market_stats(&ledger, &prices, &settings, &clock())
+        .await
+        .unwrap();
+
+    let held = stats_of(&stats, "AAA");
+    assert_eq!(held.priced_at, Some(at_hour(june(28), 12)));
+    assert_eq!(held.pnl_24h_usd, Some(decimal("50")));
+    assert_eq!(held.change_24h, Some(decimal("0.05")));
+}
+
 fn stats_of<'stats>(stats: &'stats [AssetMarketStats], asset: &str) -> &'stats AssetMarketStats {
     stats
         .iter()
