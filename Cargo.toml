@@ -9,10 +9,12 @@ members = [
     "crates/adapter-prices",
     "crates/adapter-news",
     "crates/backup",
+    "crates/adapter-gemini",
     "bins/ledger-import",
     "bins/ledger-migrate",
     "bins/ledger-restore",
     "bins/ledger-price-purge",
+    "bins/ledger-mcp",
 ]
 
 [workspace.package]
@@ -51,6 +53,7 @@ ledger-hash = { path = "crates/ledger-hash" }
 ledger-app = { path = "crates/ledger-app" }
 adapter-postgres = { path = "crates/adapter-postgres" }
 backup = { path = "crates/backup" }
+adapter-secrets = { path = "crates/adapter-secrets" }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
