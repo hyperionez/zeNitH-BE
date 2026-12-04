@@ -10,20 +10,20 @@ use crate::{
     MANUAL_SOURCE,
 };
 
-const STORED_TIMESTAMP_SUBSECOND_DIGITS: u16 = 6;
+pub(crate) const STORED_TIMESTAMP_SUBSECOND_DIGITS: u16 = 6;
 
-fn ledger_events(stored_events: &[StoredEvent]) -> Vec<Event> {
+pub(crate) fn ledger_events(stored_events: &[StoredEvent]) -> Vec<Event> {
     stored_events
         .iter()
         .map(|stored_event| stored_event.event.clone())
         .collect()
 }
 
-fn event_count(length: usize) -> u64 {
+pub(crate) fn event_count(length: usize) -> u64 {
     u64::try_from(length).unwrap_or(u64::MAX)
 }
 
-fn sequence_number(position: usize) -> u64 {
+pub(crate) fn sequence_number(position: usize) -> u64 {
     event_count(position).saturating_add(1)
 }
 
@@ -181,7 +181,11 @@ pub async fn ledger_summary(store: &impl LedgerStore) -> Result<LedgerSummary, A
     ))
 }
 
-fn summarize(state: &LedgerState, event_count: u64, head: Option<(u64, Hash)>) -> LedgerSummary {
+pub(crate) fn summarize(
+    state: &LedgerState,
+    event_count: u64,
+    head: Option<(u64, Hash)>,
+) -> LedgerSummary {
     LedgerSummary {
         cash: state.cash,
         capital: state.capital,
@@ -196,7 +200,7 @@ fn summarize(state: &LedgerState, event_count: u64, head: Option<(u64, Hash)>) -
     }
 }
 
-fn chain_head(stored_events: &[StoredEvent]) -> Option<(u64, Hash)> {
+pub(crate) fn chain_head(stored_events: &[StoredEvent]) -> Option<(u64, Hash)> {
     stored_events
         .last()
         .map(|head_event| (head_event.event.seq, head_event.chain_hash))
@@ -232,7 +236,7 @@ pub fn verify_stored_events(
     Ok(chain_head(stored_events))
 }
 
-fn verify_chain(stored_events: &[StoredEvent]) -> Result<LedgerState, AppError> {
+pub(crate) fn verify_chain(stored_events: &[StoredEvent]) -> Result<LedgerState, AppError> {
     verify_links(stored_events)?;
     Ok(replay(&ledger_events(stored_events))?)
 }
