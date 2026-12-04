@@ -5,10 +5,11 @@ use std::sync::Mutex;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ledger_app::{
     asset_categories, classify_coin_categories, record_event, refresh_categories, AppError,
-    AssetCategory, CategoryOutcome, CategoryRefresh, CategorySource, CategoryStore, Clock,
-    EventDraft, FetchedCategory, InMemoryCategoryStore, InMemoryLedgerStore, InMemorySettingsStore,
-    LedgerStore, PriceFailureKind, SaltSource, Settings, SettingsStore, StoredCategory,
-    StoredEvent, CATEGORY_STALE_AFTER_DAYS, MAX_CATEGORY_LOOKUPS_PER_REFRESH, USD_CASH_ASSET,
+    AssetCategory, CategoryOrigin, CategoryOutcome, CategoryRefresh, CategorySource, CategoryStore,
+    Clock, EventDraft, FetchedCategory, InMemoryCategoryStore, InMemoryLedgerStore,
+    InMemorySettingsStore, LedgerStore, PriceFailureKind, SaltSource, Settings, SettingsStore,
+    StoredCategory, StoredEvent, CATEGORY_STALE_AFTER_DAYS, MAX_CATEGORY_LOOKUPS_PER_REFRESH,
+    USD_CASH_ASSET,
 };
 use ledger_core::EventType;
 use ledger_hash::Hash;
@@ -152,10 +153,11 @@ impl CategoryStore for FailingCategoryStore {
         }
     }
 
-    async fn upsert_category(
+    async fn save_category(
         &self,
         asset: &str,
         _category: AssetCategory,
+        _origin: CategoryOrigin,
         _fetched_at: DateTime<Utc>,
     ) -> Result<(), AppError> {
         self.record(asset)
@@ -432,6 +434,7 @@ async fn due_assets_are_missing_or_stale_and_ordered_by_last_attempt() {
             fetched: Some(FetchedCategory {
                 category: AssetCategory::Meme,
                 fetched_at: now(),
+                origin: CategoryOrigin::Coingecko,
             }),
             attempted_at: now(),
         }
@@ -591,6 +594,7 @@ async fn a_failed_lookup_keeps_the_previous_category() {
             fetched: Some(FetchedCategory {
                 category: AssetCategory::Meme,
                 fetched_at: fetched_long_ago,
+                origin: CategoryOrigin::Coingecko,
             }),
             attempted_at: now(),
         }
@@ -790,8 +794,71 @@ async fn in_memory_store_rejects_malformed_symbols_and_keeps_categories_on_attem
             fetched: Some(FetchedCategory {
                 category: AssetCategory::Other,
                 fetched_at: now() + Duration::hours(1),
+                origin: CategoryOrigin::Coingecko,
             }),
             attempted_at: now() + Duration::hours(2),
+        }
+    );
+}
+
+#[tokio::test]
+async fn refresh_never_overrides_manual_choices_or_downgrades_llm_categories() {
+    let ledger = ledger_holding(&["AAA", "BBB", "CCC"]).await;
+    let settings = settings_for(&["AAA", "BBB", "CCC"]).await;
+    let store = InMemoryCategoryStore::default();
+    let long_ago = now() - Duration::days(CATEGORY_STALE_AFTER_DAYS + 1);
+    for (asset, category, origin) in [
+        ("AAA", AssetCategory::Other, CategoryOrigin::Manual),
+        ("BBB", AssetCategory::Defi, CategoryOrigin::Llm),
+        ("CCC", AssetCategory::Defi, CategoryOrigin::Llm),
+    ] {
+        store
+            .save_category(asset, category, origin, long_ago)
+            .await
+            .unwrap();
+    }
+    let source = FakeCategorySource::answering(&[
+        ("aaa-coin", Ok(&["Meme"])),
+        ("bbb-coin", Ok(&["Smart Contract Platform"])),
+        ("ccc-coin", Ok(&["Meme"])),
+    ]);
+
+    let report = refresh_categories(&ledger, &settings, &store, &source, &FixedClock(now()))
+        .await
+        .unwrap();
+
+    assert_eq!(source.requested(), names(&["bbb-coin", "ccc-coin"]));
+    assert_eq!(
+        outcomes(&report),
+        vec![
+            ("BBB", &categorized(AssetCategory::Defi)),
+            ("CCC", &categorized(AssetCategory::Meme)),
+        ]
+    );
+    let stored = store.load_categories().await.unwrap();
+    let fetched = |asset: &str| stored[asset].fetched.unwrap();
+    assert_eq!(
+        fetched("AAA"),
+        FetchedCategory {
+            category: AssetCategory::Other,
+            fetched_at: long_ago,
+            origin: CategoryOrigin::Manual,
+        }
+    );
+    assert_eq!(
+        fetched("BBB"),
+        FetchedCategory {
+            category: AssetCategory::Defi,
+            fetched_at: now(),
+            origin: CategoryOrigin::Llm,
+        }
+    );
+    assert_eq!(
+        fetched("CCC"),
+        FetchedCategory {
+            category: AssetCategory::Meme,
+            fetched_at: now(),
+            origin: CategoryOrigin::Coingecko,
         }
     );
 }

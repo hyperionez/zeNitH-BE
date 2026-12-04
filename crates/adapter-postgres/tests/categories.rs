@@ -3,9 +3,10 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use adapter_postgres::sqlstate;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ledger_app::{
-    asset_categories, record_event, refresh_categories, AppError, AssetCategory, CategoryOutcome,
-    CategorySource, CategoryStore, Clock, EventDraft, FetchedCategory, InMemoryCategoryStore,
-    PriceFailureKind, SaltSource, Settings, SettingsStore, StoredCategory, USD_CASH_ASSET,
+    asset_categories, record_event, refresh_categories, AppError, AssetCategory, CategoryOrigin,
+    CategoryOutcome, CategorySource, CategoryStore, Clock, EventDraft, FetchedCategory,
+    InMemoryCategoryStore, PriceFailureKind, SaltSource, Settings, SettingsStore, StoredCategory,
+    USD_CASH_ASSET,
 };
 use ledger_core::EventType;
 use ledger_hash::Hash;
@@ -105,6 +106,7 @@ async fn category_store_upserts_and_records_attempts_like_in_memory() {
             fetched: Some(FetchedCategory {
                 category: AssetCategory::Layer1,
                 fetched_at: at(2, 0),
+                origin: CategoryOrigin::Coingecko,
             }),
             attempted_at: at(4, 0),
         }

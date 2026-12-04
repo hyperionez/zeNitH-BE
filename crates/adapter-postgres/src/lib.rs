@@ -3,10 +3,10 @@ use std::fmt::Display;
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use ledger_app::{
-    day_start, AppError, AssetCategory, CategoryStore, EventFilter, EventPage, EventView,
-    ExportedEvent, FetchedCategory, HourRange, HourlyClose, LedgerExport, LedgerHead, LedgerReader,
-    LedgerStore, PageRequest, PriceInterval, PricePoint, PriceStore, Settings, SettingsStore,
-    StoredCategory, StoredEvent, DAILY_CLOSE_HOUR,
+    day_start, AppError, AssetCategory, CategoryOrigin, CategoryStore, EventFilter, EventPage,
+    EventView, ExportedEvent, FetchedCategory, HourRange, HourlyClose, LedgerExport, LedgerHead,
+    LedgerReader, LedgerStore, PageRequest, PriceInterval, PricePoint, PriceStore, Settings,
+    SettingsStore, StoredCategory, StoredEvent, DAILY_CLOSE_HOUR,
 };
 use ledger_core::{Event, EventType};
 use ledger_hash::HASH_VERSION;
@@ -16,6 +16,8 @@ use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{PgConnection, Row};
 
 mod demo;
+mod llm;
+mod proposals;
 
 static MIGRATOR: Migrator = sqlx::migrate!();
 
@@ -85,19 +87,25 @@ const SELECT_SETTINGS: &str = "SELECT risk_free_rate, benchmark_asset, target_al
 
 const UPSERT_SETTINGS: &str = "INSERT INTO settings (singleton, risk_free_rate, benchmark_asset,      target_allocation, backup_target, backup_interval_hours, coin_ids)      VALUES (TRUE, $1, $2, $3::jsonb, $4, $5, $6::jsonb)      ON CONFLICT (singleton) DO UPDATE SET risk_free_rate = EXCLUDED.risk_free_rate,      benchmark_asset = EXCLUDED.benchmark_asset, target_allocation = EXCLUDED.target_allocation,      backup_target = EXCLUDED.backup_target,      backup_interval_hours = EXCLUDED.backup_interval_hours,      coin_ids = EXCLUDED.coin_ids, updated_at = now()";
 
-const SELECT_CATEGORIES: &str =
-    "SELECT asset, category, fetched_at, attempted_at FROM asset_categories ORDER BY asset";
+const SELECT_CATEGORIES: &str = "SELECT asset, category, fetched_at, attempted_at, source \
+     FROM asset_categories ORDER BY asset";
 
 const UPSERT_CATEGORY: &str =
-    "INSERT INTO asset_categories (asset, category, fetched_at, attempted_at) \
-     VALUES ($1, $2, $3, $3) ON CONFLICT (asset) DO UPDATE \
+    "INSERT INTO asset_categories (asset, category, fetched_at, attempted_at, source) \
+     VALUES ($1, $2, $3, $3, $4) ON CONFLICT (asset) DO UPDATE \
      SET category = EXCLUDED.category, fetched_at = EXCLUDED.fetched_at, \
-     attempted_at = EXCLUDED.attempted_at";
+     attempted_at = EXCLUDED.attempted_at, source = EXCLUDED.source";
 
 const RECORD_CATEGORY_ATTEMPT: &str = "INSERT INTO asset_categories (asset, attempted_at) \
      VALUES ($1, $2) ON CONFLICT (asset) DO UPDATE SET attempted_at = EXCLUDED.attempted_at";
 
-type CategoryRow = (String, Option<String>, Option<DateTime<Utc>>, DateTime<Utc>);
+type CategoryRow = (
+    String,
+    Option<String>,
+    Option<DateTime<Utc>>,
+    DateTime<Utc>,
+    String,
+);
 
 #[derive(Debug, Clone)]
 pub struct PostgresLedgerStore {
@@ -226,6 +234,21 @@ impl LedgerStore for PostgresLedgerStore {
         insert_event(&mut transaction, &next, HASH_VERSION).await?;
         transaction.commit().await.map_err(store_error)?;
         Ok(next)
+    }
+
+    async fn append_batch_with<F>(&self, build_batch: F) -> Result<Vec<StoredEvent>, AppError>
+    where
+        F: FnOnce(&[StoredEvent]) -> Result<Vec<StoredEvent>, AppError> + Send,
+    {
+        let mut transaction = self.pool.begin().await.map_err(store_error)?;
+        lock_ledger(&mut transaction).await?;
+        let stored_events = load_events(&mut transaction).await?;
+        let batch = build_batch(&stored_events)?;
+        for stored_event in &batch {
+            insert_event(&mut transaction, stored_event, HASH_VERSION).await?;
+        }
+        transaction.commit().await.map_err(store_error)?;
+        Ok(batch)
     }
 }
 
@@ -406,13 +429,16 @@ impl CategoryStore for PostgresLedgerStore {
             .await
             .map_err(store_error)?;
         rows.into_iter()
-            .map(|(asset, code, fetched_at, attempted_at)| {
+            .map(|(asset, code, fetched_at, attempted_at, source)| {
                 let fetched = match (code, fetched_at) {
                     (Some(code), Some(fetched_at)) => Some(FetchedCategory {
                         category: AssetCategory::from_code(&code).ok_or_else(|| {
                             AppError::Store(format!("kategori aset tidak dikenal: {code}"))
                         })?,
                         fetched_at,
+                        origin: CategoryOrigin::from_code(&source).ok_or_else(|| {
+                            AppError::Store(format!("sumber kategori tidak dikenal: {source}"))
+                        })?,
                     }),
                     (None, None) => None,
                     _ => {
@@ -446,16 +472,18 @@ impl CategoryStore for PostgresLedgerStore {
         Ok(())
     }
 
-    async fn upsert_category(
+    async fn save_category(
         &self,
         asset: &str,
         category: AssetCategory,
+        origin: CategoryOrigin,
         fetched_at: DateTime<Utc>,
     ) -> Result<(), AppError> {
         sqlx::query(UPSERT_CATEGORY)
             .bind(asset)
             .bind(category.as_code())
             .bind(fetched_at)
+            .bind(origin.as_code())
             .execute(&self.pool)
             .await
             .map_err(database_error)?;

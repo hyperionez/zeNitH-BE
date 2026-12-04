@@ -7,33 +7,47 @@ use ledger_core::{Event, EventType, LedgerError, LedgerState};
 use ledger_hash::{Hash, HashError};
 use rust_decimal::Decimal;
 use thiserror::Error;
+use uuid::Uuid;
 
+mod assistant;
 mod backtest;
 mod cache;
+mod canonical;
 mod categories;
 mod cost_basis;
 mod coverage;
 mod exposure;
+mod import_drafts;
 mod in_memory;
+mod llm;
 mod market;
 mod news;
 mod performance;
+mod proposals;
 mod query;
 mod rebalance;
 mod risk;
+mod simulate;
 mod system;
+mod tools;
 mod use_cases;
 mod valuation;
 
+pub use assistant::{
+    ask_assistant, data_version, AskAssistantRequest, AssistantLocale, AssistantReply, ChatTurn,
+    QuickPromptId, MAX_ASSISTANT_QUESTION_CHARS, MAX_HISTORY_TURNS, MAX_HISTORY_TURN_CHARS,
+    MAX_TOOL_CALLS_PER_TURN, MAX_TOOL_ROUNDS,
+};
 pub use backtest::{
     allocation_backtest, AllocationBacktest, BacktestPoint, BacktestWindow, BACKTEST_BASE_INDEX,
     BACKTEST_INDEX_DECIMAL_PLACES,
 };
 pub use cache::{CacheStats, CachedLedgerStore};
 pub use categories::{
-    asset_categories, classify_coin_categories, refresh_categories, AssetCategory, CategoryOutcome,
-    CategoryRefresh, CategoryRefreshReport, CategorySource, CategoryStore, FetchedCategory,
-    StoredCategory, CATEGORY_STALE_AFTER_DAYS, MAX_CATEGORY_LOOKUPS_PER_REFRESH,
+    asset_categories, classify_coin_categories, classify_other_categories_with_llm,
+    refresh_categories, AssetCategory, CategoryFallbackReport, CategoryOrigin, CategoryOutcome,
+    CategoryRefresh, CategoryRefreshReport, CategorySource, CategoryStore, ClassifiedAssetCategory,
+    FetchedCategory, StoredCategory, CATEGORY_STALE_AFTER_DAYS, MAX_CATEGORY_LOOKUPS_PER_REFRESH,
 };
 pub use cost_basis::{cost_basis_history, CostBasisPoint};
 pub use coverage::{price_coverage, AssetCoverage};
@@ -44,8 +58,23 @@ pub use exposure::{
     MAX_STRESS_BETA, MAX_STRESS_GAIN, STRESS_BENCHMARK_SHOCKS, STRESS_COMBINED_ALTCOIN_SHOCK,
     STRESS_COMBINED_BENCHMARK_SHOCK,
 };
+pub use import_drafts::{
+    image_mime_type, import_csv, import_csv_with_llm_mapping, import_screenshot, CsvPreset,
+    ImportErrorCode, ImportFailure, ImportRowError, ImportRowErrorCode, MAX_CSV_BYTES,
+    MAX_CSV_COLUMNS, MAX_IMAGE_BYTES, MAX_IMPORT_ROWS, MAX_LLM_SAMPLE_BYTES, MAX_LLM_SAMPLE_ROWS,
+    MAX_SCREENSHOT_DRAFTS,
+};
 pub use in_memory::{
-    InMemoryCategoryStore, InMemoryLedgerStore, InMemoryPriceStore, InMemorySettingsStore,
+    InMemoryCategoryStore, InMemoryLedgerStore, InMemoryLlmStore, InMemoryPriceStore,
+    InMemorySettingsStore,
+};
+pub use llm::{
+    check_llm_privacy, clear_llm_cache, llm_telemetry, CachedAnswer, DatabaseClass, FinishReason,
+    LlmAccess, LlmBillingTier, LlmCacheStore, LlmCall, LlmCallStatus, LlmCallStore, LlmClient,
+    LlmClientError, LlmErrorKind, LlmMessage, LlmModels, LlmOperation, LlmPart, LlmRequest,
+    LlmResponse, LlmRole, LlmRuntime, LlmTelemetry, LlmUsage, PrivacyBlockReason, ToolDeclaration,
+    BASE_RETRY_WAIT, MAX_INTERACTIVE_RETRY_AFTER, MAX_RATE_LIMIT_RETRIES, MAX_RETRY_WAIT,
+    MAX_TELEMETRY_DAYS,
 };
 pub use market::{
     clip_untrusted, daily_close_hour, day_start, hour_floor, is_exchange_symbol, is_hour_aligned,
@@ -68,6 +97,16 @@ pub use performance::{
     MONTH_REFERENCE_MAX_AGE_HOURS, PRICE_LOAD_DAYS_BEFORE_FIRST_EVENT, RETURN_HISTOGRAM_BINS,
     ROLLING_WINDOW_DAYS, WEEK_REFERENCE_MAX_AGE_HOURS,
 };
+pub use proposals::{
+    approve_proposal_batch, count_pending_batches, create_proposals, list_proposal_batches,
+    normalize_draft, page_proposal_batches, preview_proposal_batch, reject_proposal_batch,
+    summary_delta, update_proposal_draft, ApprovedProposalBatch, CreatedProposalBatch, DraftInput,
+    PositionDelta, Proposal, ProposalBatch, ProposalBatchCursor, ProposalBatchPage,
+    ProposalBatchPreview, ProposalDraft, ProposalItemError, ProposalSource, ProposalStatus,
+    ProposalStore, ProposalWarning, ProposalWarningCode, SummaryDelta, WarningAmounts,
+    MAX_PROPOSAL_BATCH_DRAFTS, MAX_PROPOSAL_BATCH_PAGE, MAX_PROPOSAL_NOTE_CHARS,
+    MAX_PROPOSAL_WARNINGS, MAX_RATIONALE_CHARS,
+};
 pub use query::{
     EventFilter, EventPage, EventPreview, EventView, LedgerSummary, PageRequest, PageSize,
     PositionView, MAX_FILTER_TEXT_BYTES,
@@ -80,7 +119,12 @@ pub use risk::{
     DailyCloses, EquityPoint, ExcludedAsset, ExclusionReason, ForwardRisk, HistoricalRisk,
     PerformanceMetrics, RiskReport, RiskWindow, Undefined, WeightedAsset,
 };
+pub use simulate::MAX_SIMULATED_TRADES;
 pub use system::{OsSaltSource, SystemClock, SystemSleeper};
+pub use tools::{
+    ToolCapabilities, ToolCitation, ToolDispatcher, ToolFailure, ToolFailureKind, ToolName,
+    ToolOutcome, DEFAULT_TOOL_EVENT_PAGE_SIZE, MAX_PROPOSE_DRAFTS, MAX_TOOL_EVENT_PAGE_SIZE,
+};
 pub use use_cases::{
     current_state, event_detail, health, ledger_summary, list_events, preview_event,
     preview_reversal, record_event, reverse_event, verify_history, verify_stored_events,
@@ -170,6 +214,27 @@ pub enum AppError {
 
     #[error("skema database tertinggal: versi {applied}, aplikasi butuh {required}")]
     SchemaOutdated { applied: i64, required: i64 },
+
+    #[error("{0}")]
+    PrivacyBlocked(PrivacyBlockReason),
+
+    #[error("penyedia AI gagal: {0}")]
+    Llm(LlmClientError),
+
+    #[error("usulan {id} tidak ditemukan")]
+    ProposalNotFound { id: Uuid },
+
+    #[error("usulan {id} sudah diputuskan")]
+    ProposalConflict { id: Uuid },
+
+    #[error("usulan urutan {batch_ord} ditolak: {rejection}")]
+    ProposalRejected {
+        batch_ord: u32,
+        rejection: DraftRejection,
+    },
+
+    #[error("{0}")]
+    Import(ImportFailure),
 }
 
 pub trait Clock: Send + Sync {
@@ -246,6 +311,21 @@ pub trait LedgerStore: Send + Sync {
     ) -> impl Future<Output = Result<StoredEvent, AppError>> + Send
     where
         F: FnOnce(&[StoredEvent]) -> Result<StoredEvent, AppError> + Send;
+
+    fn append_batch_with<F>(
+        &self,
+        build_batch: F,
+    ) -> impl Future<Output = Result<Vec<StoredEvent>, AppError>> + Send
+    where
+        F: FnOnce(&[StoredEvent]) -> Result<Vec<StoredEvent>, AppError> + Send,
+    {
+        drop(build_batch);
+        async {
+            Err(AppError::Store(
+                "penyimpanan ini tidak mendukung append batch".to_string(),
+            ))
+        }
+    }
 }
 
 pub trait LedgerReader: Send + Sync {

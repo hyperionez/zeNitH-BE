@@ -5,15 +5,20 @@ use std::sync::Arc;
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use tokio::sync::{Mutex, RwLock};
+use uuid::Uuid;
 
-use crate::categories::{AssetCategory, CategoryStore, StoredCategory};
+use crate::categories::{AssetCategory, CategoryOrigin, CategoryStore, StoredCategory};
+use crate::llm::{CachedAnswer, LlmCacheStore, LlmCall, LlmCallStore, LlmTelemetry};
 use crate::market::{
     HourRange, HourlyClose, PriceInterval, PricePoint, PriceStore, Settings, SettingsStore,
 };
 use crate::{
-    AppError, EventFilter, EventPage, EventView, ExportedEvent, LedgerExport, LedgerHead,
-    LedgerProjection, LedgerReader, LedgerStore, PageRequest, StoredEvent,
+    AppError, ApprovedProposalBatch, EventFilter, EventPage, EventView, ExportedEvent,
+    LedgerExport, LedgerHead, LedgerProjection, LedgerReader, LedgerStore, PageRequest, Proposal,
+    ProposalBatchCursor, ProposalBatchPage, ProposalDraft, ProposalStatus, ProposalStore,
+    ProposalWarning, StoredEvent,
 };
+use ledger_hash::Hash;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CacheStats {
@@ -63,6 +68,13 @@ impl<S> CachedLedgerStore<S> {
         let mut slot = self.slot.write().await;
         self.generation.fetch_add(1, Ordering::AcqRel);
         *slot = None;
+    }
+
+    async fn clear_after<T>(&self, written: Result<T, AppError>) -> Result<T, AppError> {
+        if matches!(written, Ok(_) | Err(AppError::Tampered { .. })) {
+            self.clear().await;
+        }
+        written
     }
 
     async fn cached_at(&self, head: Option<LedgerHead>) -> Option<Arc<LedgerProjection>> {
@@ -119,10 +131,80 @@ impl<S: LedgerStore> LedgerStore for CachedLedgerStore<S> {
         F: FnOnce(&[StoredEvent]) -> Result<StoredEvent, AppError> + Send,
     {
         let appended = self.inner.append_with(build_next).await;
-        if matches!(appended, Ok(_) | Err(AppError::Tampered { .. })) {
-            self.clear().await;
-        }
-        appended
+        self.clear_after(appended).await
+    }
+
+    async fn append_batch_with<F>(&self, build_batch: F) -> Result<Vec<StoredEvent>, AppError>
+    where
+        F: FnOnce(&[StoredEvent]) -> Result<Vec<StoredEvent>, AppError> + Send,
+    {
+        let appended = self.inner.append_batch_with(build_batch).await;
+        self.clear_after(appended).await
+    }
+}
+
+impl<S: ProposalStore> ProposalStore for CachedLedgerStore<S> {
+    async fn insert_proposals(&self, proposals: &[Proposal]) -> Result<(), AppError> {
+        self.inner.insert_proposals(proposals).await
+    }
+
+    async fn count_pending_batches(&self) -> Result<u32, AppError> {
+        self.inner.count_pending_batches().await
+    }
+
+    async fn list_proposal_batches(
+        &self,
+        status: Option<ProposalStatus>,
+        limit: u32,
+        before: Option<ProposalBatchCursor>,
+    ) -> Result<ProposalBatchPage, AppError> {
+        self.inner
+            .list_proposal_batches(status, limit, before)
+            .await
+    }
+
+    async fn load_proposal(&self, id: Uuid) -> Result<Option<Proposal>, AppError> {
+        self.inner.load_proposal(id).await
+    }
+
+    async fn load_batch(&self, batch_id: Uuid) -> Result<Vec<Proposal>, AppError> {
+        self.inner.load_batch(batch_id).await
+    }
+
+    async fn update_pending_draft(
+        &self,
+        id: Uuid,
+        draft: &ProposalDraft,
+        warnings: &[ProposalWarning],
+        updated_at: DateTime<Utc>,
+    ) -> Result<Proposal, AppError> {
+        self.inner
+            .update_pending_draft(id, draft, warnings, updated_at)
+            .await
+    }
+
+    async fn reject_batch(
+        &self,
+        batch_id: Uuid,
+        decided_at: DateTime<Utc>,
+    ) -> Result<Vec<Proposal>, AppError> {
+        self.inner.reject_batch(batch_id, decided_at).await
+    }
+
+    async fn approve_batch_with<F>(
+        &self,
+        batch_id: Uuid,
+        decided_at: DateTime<Utc>,
+        build_events: F,
+    ) -> Result<ApprovedProposalBatch, AppError>
+    where
+        F: FnOnce(&[StoredEvent], &[Proposal]) -> Result<Vec<StoredEvent>, AppError> + Send,
+    {
+        let approved = self
+            .inner
+            .approve_batch_with(batch_id, decided_at, build_events)
+            .await;
+        self.clear_after(approved).await
     }
 }
 
@@ -202,14 +284,15 @@ impl<S: CategoryStore> CategoryStore for CachedLedgerStore<S> {
         self.inner.load_categories().await
     }
 
-    async fn upsert_category(
+    async fn save_category(
         &self,
         asset: &str,
         category: AssetCategory,
+        origin: CategoryOrigin,
         fetched_at: DateTime<Utc>,
     ) -> Result<(), AppError> {
         self.inner
-            .upsert_category(asset, category, fetched_at)
+            .save_category(asset, category, origin, fetched_at)
             .await
     }
 
@@ -219,5 +302,29 @@ impl<S: CategoryStore> CategoryStore for CachedLedgerStore<S> {
         attempted_at: DateTime<Utc>,
     ) -> Result<(), AppError> {
         self.inner.record_failed_attempt(asset, attempted_at).await
+    }
+}
+
+impl<S: LlmCacheStore> LlmCacheStore for CachedLedgerStore<S> {
+    async fn get_cached(&self, key: &Hash) -> Result<Option<CachedAnswer>, AppError> {
+        self.inner.get_cached(key).await
+    }
+
+    async fn put_cached(&self, answer: &CachedAnswer) -> Result<(), AppError> {
+        self.inner.put_cached(answer).await
+    }
+
+    async fn clear_cache(&self) -> Result<u64, AppError> {
+        self.inner.clear_cache().await
+    }
+}
+
+impl<S: LlmCallStore> LlmCallStore for CachedLedgerStore<S> {
+    async fn insert_call(&self, call: &LlmCall) -> Result<(), AppError> {
+        self.inner.insert_call(call).await
+    }
+
+    async fn telemetry(&self, since: DateTime<Utc>) -> Result<LlmTelemetry, AppError> {
+        self.inner.telemetry(since).await
     }
 }
