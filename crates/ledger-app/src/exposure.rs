@@ -154,7 +154,7 @@ pub async fn asset_market_stats(
         let mut changes = [None; 3];
         if let Some(latest) = latest {
             for (change, (days, max_age_hours)) in changes.iter_mut().zip(CHANGE_REFERENCES) {
-                let reference = latest.hour_start - Duration::days(days);
+                let reference = day.price_hour - Duration::days(days - 1);
                 *change = hourly_close_as_of(prices, &asset, reference, max_age_hours)
                     .await?
                     .and_then(|previous| price_change(latest.close, previous));
