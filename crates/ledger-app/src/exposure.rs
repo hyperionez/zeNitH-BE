@@ -67,14 +67,28 @@ fn overflow() -> AppError {
     AppError::InvalidQuery("nilai pasar melampaui batas desimal".to_string())
 }
 
-fn trade_cash(event: &Event) -> Option<(&String, Decimal)> {
-    let asset = event.asset.as_ref()?;
-    let cash = match event.event_type {
-        EventType::Buy | EventType::FiatBuy => -event.amount_usd.checked_add(event.fee_usd)?,
-        EventType::Sell | EventType::FiatSell => event.amount_usd.checked_sub(event.fee_usd)?,
-        _ => return None,
+fn trade_cash_flows(event: &Event) -> Vec<(&String, Decimal)> {
+    let Some(asset) = event.asset.as_ref() else {
+        return Vec::new();
     };
-    Some((asset, cash))
+    let flows = match event.event_type {
+        EventType::Buy | EventType::FiatBuy => event
+            .amount_usd
+            .checked_add(event.fee_usd)
+            .map(|cash| vec![(asset, -cash)]),
+        EventType::Sell | EventType::FiatSell => event
+            .amount_usd
+            .checked_sub(event.fee_usd)
+            .map(|cash| vec![(asset, cash)]),
+        EventType::Swap => event.to_asset.as_ref().and_then(|to_asset| {
+            event
+                .amount_usd
+                .checked_sub(event.fee_usd)
+                .map(|net_value| vec![(asset, net_value), (to_asset, -net_value)])
+        }),
+        _ => None,
+    };
+    flows.unwrap_or_default()
 }
 
 fn quantity_of(state: &LedgerState, asset: &str) -> Decimal {
@@ -120,7 +134,7 @@ pub async fn asset_market_stats(
         if occurred_before(event, day.start) {
             continue;
         }
-        if let Some((asset, cash)) = trade_cash(event) {
+        for (asset, cash) in trade_cash_flows(event) {
             let total = window_trades.entry(asset).or_insert(Decimal::ZERO);
             *total = total.checked_add(cash).ok_or_else(overflow)?;
         }
