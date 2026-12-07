@@ -10,7 +10,7 @@ use ledger_app::{
     StoredEvent,
 };
 use ledger_core::Event;
-use ledger_hash::{Hash, HASH_VERSION};
+use ledger_hash::{is_supported_hash_version, Hash};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -145,6 +145,7 @@ impl From<&BackupEvent> for ExportedEvent {
                 salt: backup_event.salt,
                 leaf_hash: backup_event.leaf_hash,
                 chain_hash: backup_event.chain_hash,
+                hash_version: backup_event.hash_version,
             },
             hash_version: backup_event.hash_version,
         }
@@ -392,7 +393,7 @@ pub fn verify_exported_events(
 ) -> Result<Option<(u64, Hash)>, BackupError> {
     if let Some(unsupported) = events
         .iter()
-        .find(|exported| exported.hash_version != HASH_VERSION)
+        .find(|exported| !is_supported_hash_version(exported.hash_version))
     {
         return Err(BackupError::ChainBroken(format!(
             "#{}: versi hash {} tidak didukung",
@@ -401,7 +402,10 @@ pub fn verify_exported_events(
     }
     let stored_events: Vec<StoredEvent> = events
         .iter()
-        .map(|exported| exported.stored_event.clone())
+        .map(|exported| StoredEvent {
+            hash_version: exported.hash_version,
+            ..exported.stored_event.clone()
+        })
         .collect();
     verify_stored_events(&stored_events).map_err(|error| match error {
         AppError::Tampered { seq, reason } => BackupError::ChainBroken(format!("#{seq}: {reason}")),

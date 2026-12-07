@@ -198,6 +198,8 @@ fn buy(asset: &str) -> EventDraft {
         reverses_seq: None,
         occurred_at: now() - Duration::days(40),
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 

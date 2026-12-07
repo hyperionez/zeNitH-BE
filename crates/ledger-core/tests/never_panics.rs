@@ -100,6 +100,8 @@ fn to_event(raw: &RawEvent, seq: u64) -> Event {
         occurred_at: None,
         recorded_at: None,
         source: None,
+        to_asset: None,
+        to_quantity: None,
     }
 }
 

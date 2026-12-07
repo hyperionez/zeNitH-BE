@@ -35,6 +35,8 @@ fn cash_draft(
         reverses_seq: None,
         occurred_at: day(day_offset),
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -464,4 +466,54 @@ async fn oversized_text_filters_are_rejected() {
         ..EventFilter::default()
     };
     assert_eq!(query(&store, accepted, 1, 10).await.total, 0);
+}
+
+#[tokio::test]
+async fn asset_filter_matches_swap_incoming_to_asset_case_insensitively() {
+    let swap = EventDraft {
+        event_type: EventType::Swap,
+        asset: Some("ETH".to_string()),
+        quantity: Some(Decimal::ONE),
+        price_usd: None,
+        amount_usd: Decimal::from(100),
+        fee_usd: Decimal::ONE,
+        note: Some("tukar ke sol".to_string()),
+        reverses_seq: None,
+        occurred_at: day(3),
+        source: "manual".to_string(),
+        to_asset: Some("SOL".to_string()),
+        to_quantity: Some(Decimal::from(2)),
+    };
+    let store = store_with(vec![
+        cash_draft(EventType::Deposit, 1000, None, 1),
+        trade_draft(EventType::Buy, "ETH", 1, 100, 0, 2),
+        swap,
+    ])
+    .await;
+
+    let by_to_asset = query(
+        &store,
+        EventFilter {
+            asset: Some("sol".to_string()),
+            ..EventFilter::default()
+        },
+        1,
+        10,
+    )
+    .await;
+    assert_eq!(by_to_asset.total, 1);
+    assert_eq!(seqs(&by_to_asset), vec![3]);
+
+    let by_from_asset = query(
+        &store,
+        EventFilter {
+            asset: Some("eth".to_string()),
+            ..EventFilter::default()
+        },
+        1,
+        10,
+    )
+    .await;
+    assert_eq!(by_from_asset.total, 2);
+    assert_eq!(seqs(&by_from_asset), vec![3, 2]);
 }

@@ -79,6 +79,8 @@ fn event_at(seq: u64, event_type: EventType, occurred_at: DateTime<Utc>) -> Even
         occurred_at: Some(occurred_at),
         recorded_at: Some(occurred_at),
         source: Some("manual".to_string()),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -163,6 +165,7 @@ fn sealed(events: &[Event]) -> BenchResult<Vec<StoredEvent>> {
             salt,
             leaf_hash: leaf,
             chain_hash: previous,
+            hash_version: 1,
         });
     }
     Ok(stored_events)

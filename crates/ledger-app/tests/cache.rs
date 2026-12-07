@@ -15,7 +15,7 @@ use ledger_app::{
     LlmCallStore, LlmOperation, PriceStore, RiskWindow, SaltSource, Settings, StoredEvent,
 };
 use ledger_core::{EventType, LedgerError};
-use ledger_hash::{canonical_payload, chain_hash, leaf_hash, Hash, GENESIS_HASH};
+use ledger_hash::{canonical_payload_for_version, chain_hash, leaf_hash, Hash, GENESIS_HASH};
 use rust_decimal::Decimal;
 use tokio::sync::Notify;
 
@@ -181,6 +181,8 @@ fn deposit(amount: &str, occurred_at: DateTime<Utc>) -> EventDraft {
         reverses_seq: None,
         occurred_at,
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -204,6 +206,8 @@ fn trade(
         reverses_seq: None,
         occurred_at,
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -521,8 +525,8 @@ async fn a_history_that_fails_replay_is_never_cached() {
 fn reseal(stored_events: &mut [StoredEvent]) {
     let mut previous = GENESIS_HASH;
     for stored_event in stored_events {
-        let payload =
-            canonical_payload(&stored_event.event).unwrap_or_else(|error| panic!("{error:?}"));
+        let payload = canonical_payload_for_version(&stored_event.event, stored_event.hash_version)
+            .unwrap_or_else(|error| panic!("{error:?}"));
         stored_event.leaf_hash = leaf_hash(&stored_event.salt, &payload);
         stored_event.chain_hash = chain_hash(&previous, &stored_event.leaf_hash);
         previous = stored_event.chain_hash;

@@ -16,7 +16,18 @@ enum Operation {
     FiatSell(TradeInput),
     Airdrop(TradeInput),
     CoinLoss(TradeInput),
+    Swap(SwapInput),
     Reversal { target_pick: usize },
+}
+
+#[derive(Debug, Clone)]
+struct SwapInput {
+    from_index: usize,
+    to_offset: usize,
+    quantity_thousandths: i64,
+    to_quantity_thousandths: i64,
+    amount_cents: i64,
+    fee_cents: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +48,31 @@ fn operation_strategy() -> impl Strategy<Value = Operation> {
             fee_cents,
         },
     );
+    let swap_input = (
+        0..ASSETS.len(),
+        1..ASSETS.len(),
+        1i64..5_000,
+        1i64..5_000,
+        2i64..1_000_000,
+        0i64..500,
+    )
+        .prop_map(
+            |(
+                from_index,
+                to_offset,
+                quantity_thousandths,
+                to_quantity_thousandths,
+                amount_cents,
+                fee_cents,
+            )| SwapInput {
+                from_index,
+                to_offset,
+                quantity_thousandths,
+                to_quantity_thousandths,
+                amount_cents,
+                fee_cents,
+            },
+        );
     prop_oneof![
         3 => amount_cents.clone().prop_map(|amount_cents| Operation::Deposit { amount_cents }),
         1 => amount_cents.clone().prop_map(|amount_cents| Operation::Withdraw { amount_cents }),
@@ -48,6 +84,7 @@ fn operation_strategy() -> impl Strategy<Value = Operation> {
         1 => trade_input.clone().prop_map(Operation::FiatSell),
         1 => trade_input.clone().prop_map(Operation::Airdrop),
         1 => trade_input.prop_map(Operation::CoinLoss),
+        2 => swap_input.prop_map(Operation::Swap),
         1 => any::<usize>().prop_map(|target_pick| Operation::Reversal { target_pick }),
     ]
 }
@@ -67,6 +104,8 @@ fn cash_event(seq: u64, event_type: EventType, amount_usd: Decimal) -> Event {
         occurred_at: None,
         recorded_at: None,
         source: None,
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -116,6 +155,18 @@ fn to_event(operation: &Operation, seq: u64) -> Event {
             fee_usd: Decimal::ZERO,
             ..trade_event(seq, EventType::CoinLoss, input)
         },
+        Operation::Swap(input) => {
+            let to_index = (input.from_index + input.to_offset) % ASSETS.len();
+            let fee_cents = input.fee_cents.min(input.amount_cents - 1);
+            Event {
+                asset: Some(ASSETS[input.from_index].to_string()),
+                quantity: Some(Decimal::new(input.quantity_thousandths, 3)),
+                fee_usd: cents_to_usd(fee_cents),
+                to_asset: Some(ASSETS[to_index].to_string()),
+                to_quantity: Some(Decimal::new(input.to_quantity_thousandths, 3)),
+                ..cash_event(seq, EventType::Swap, cents_to_usd(input.amount_cents))
+            }
+        }
         Operation::Reversal { target_pick } => Event {
             note: test_note,
             reverses_seq: Some(*target_pick as u64 % seq + 1),
@@ -205,7 +256,7 @@ fn expected_cash_and_capital(events: &[Event]) -> (Decimal, Decimal) {
             EventType::Sell => cash += amount - fee,
             EventType::FiatBuy => capital += amount + fee,
             EventType::FiatSell => capital -= amount - fee,
-            EventType::Airdrop | EventType::CoinLoss | EventType::Reversal => {}
+            EventType::Airdrop | EventType::CoinLoss | EventType::Reversal | EventType::Swap => {}
         }
     }
     (cash, capital)

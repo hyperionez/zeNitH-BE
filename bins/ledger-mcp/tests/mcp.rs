@@ -143,6 +143,8 @@ fn draft(
             .single()
             .unwrap_or_else(|| panic!("tanggal tidak sah")),
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 

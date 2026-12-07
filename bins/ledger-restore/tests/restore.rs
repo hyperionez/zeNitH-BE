@@ -130,6 +130,8 @@ fn draft(
             + Duration::days(day)
             + Duration::microseconds(654_321),
         source: MANUAL_SOURCE.to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 

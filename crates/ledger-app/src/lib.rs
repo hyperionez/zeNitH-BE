@@ -49,7 +49,7 @@ pub use categories::{
     CategoryRefresh, CategoryRefreshReport, CategorySource, CategoryStore, ClassifiedAssetCategory,
     FetchedCategory, StoredCategory, CATEGORY_STALE_AFTER_DAYS, MAX_CATEGORY_LOOKUPS_PER_REFRESH,
 };
-pub use cost_basis::{cost_basis_history, CostBasisPoint};
+pub use cost_basis::{cost_basis_history, CostBasisPoint, SwapRole};
 pub use coverage::{price_coverage, AssetCoverage};
 pub use exposure::{
     asset_correlations, asset_market_stats, stress_test, AssetMarketStats, AssetShock,
@@ -143,6 +143,7 @@ pub struct StoredEvent {
     pub salt: Hash,
     pub leaf_hash: Hash,
     pub chain_hash: Hash,
+    pub hash_version: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +164,8 @@ pub struct EventDraft {
     pub reverses_seq: Option<u64>,
     pub occurred_at: DateTime<Utc>,
     pub source: String,
+    pub to_asset: Option<String>,
+    pub to_quantity: Option<Decimal>,
 }
 
 #[derive(Error, Debug, PartialEq, Eq)]

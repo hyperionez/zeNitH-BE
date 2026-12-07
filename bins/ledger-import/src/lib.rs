@@ -199,6 +199,8 @@ async fn append_all(
             reverses_seq,
             occurred_at: record.occurred_at,
             source: record.source.clone(),
+            to_asset: None,
+            to_quantity: None,
         };
         let stored = record_event(store, clock, salt_source, draft)
             .await

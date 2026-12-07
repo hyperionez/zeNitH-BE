@@ -244,6 +244,8 @@ async fn reset_brings_back_the_fixture_after_demo_writes() {
         reverses_seq: None,
         occurred_at: Utc::now(),
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     };
     record_event(&store, &SystemClock, &OsSaltSource, draft)
         .await

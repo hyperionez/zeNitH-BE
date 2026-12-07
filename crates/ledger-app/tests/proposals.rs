@@ -5,15 +5,17 @@ use std::sync::Mutex;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ledger_app::{
     approve_proposal_batch, count_pending_batches, create_proposals, ledger_summary,
-    list_proposal_batches, preview_proposal_batch, record_event, reject_proposal_batch,
-    update_proposal_draft, verify_history, AppError, ApprovedProposalBatch, CachedLedgerStore,
-    Clock, DraftInput, EventDraft, InMemoryLedgerStore, LedgerHead, LedgerStore, PositionDelta,
-    Proposal, ProposalBatchCursor, ProposalBatchPage, ProposalDraft, ProposalSource,
-    ProposalStatus, ProposalStore, ProposalWarning, ProposalWarningCode, SaltSource, StoredEvent,
-    SummaryDelta, WarningAmounts,
+    list_proposal_batches, normalize_draft, preview_proposal_batch, record_event,
+    reject_proposal_batch, update_proposal_draft, verify_history, AppError, ApprovedProposalBatch,
+    CachedLedgerStore, Clock, DraftInput, DraftRejection, EventDraft, InMemoryLedgerStore,
+    LedgerHead, LedgerStore, PositionDelta, Proposal, ProposalBatchCursor, ProposalBatchPage,
+    ProposalDraft, ProposalSource, ProposalStatus, ProposalStore, ProposalWarning,
+    ProposalWarningCode, SaltSource, StoredEvent, SummaryDelta, WarningAmounts,
 };
-use ledger_core::{Event, EventType};
-use ledger_hash::{canonical_payload, chain_hash, leaf_hash, Hash, GENESIS_HASH};
+use ledger_core::{Event, EventType, LedgerError};
+use ledger_hash::{
+    canonical_payload, chain_hash, leaf_hash, Hash, CURRENT_HASH_VERSION, GENESIS_HASH,
+};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
@@ -67,6 +69,8 @@ fn deposit(amount: &str) -> EventDraft {
         reverses_seq: None,
         occurred_at: start() - Duration::days(3),
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -82,6 +86,8 @@ fn buy_draft(asset: &str, quantity: &str, price: &str) -> EventDraft {
         reverses_seq: None,
         occurred_at: start() - Duration::days(2),
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -97,6 +103,8 @@ fn buy_input(asset: &str, quantity: &str, price: &str, amount: Option<&str>) -> 
         reverses_seq: None,
         occurred_at: start() - Duration::hours(1),
         warnings: Vec::new(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -112,6 +120,8 @@ fn reversal_input(target_seq: u64) -> DraftInput {
         reverses_seq: Some(target_seq),
         occurred_at: start() - Duration::hours(1),
         warnings: Vec::new(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -562,6 +572,7 @@ fn stored_after(previous: &[StoredEvent], event: Event, salt_byte: u8) -> Stored
         salt,
         leaf_hash: leaf,
         chain_hash: chain_hash(&previous_chain, &leaf),
+        hash_version: 1,
     }
 }
 
@@ -580,6 +591,8 @@ fn raw_deposit(seq: u64, amount: &str) -> Event {
         occurred_at: Some(start()),
         recorded_at: Some(start()),
         source: Some("manual".to_string()),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -1007,4 +1020,289 @@ async fn decided_batches_cannot_be_previewed() {
             "{preview:?}"
         );
     }
+}
+
+fn swap_input(
+    asset: &str,
+    quantity: &str,
+    to_asset: &str,
+    to_quantity: &str,
+    amount_usd: &str,
+    fee_usd: Option<&str>,
+) -> DraftInput {
+    DraftInput {
+        event_type: EventType::Swap,
+        asset: Some(asset.to_string()),
+        quantity: Some(decimal(quantity)),
+        price_usd: None,
+        amount_usd: Some(decimal(amount_usd)),
+        fee_usd: fee_usd.map(decimal),
+        note: Some("made-up swap".to_string()),
+        reverses_seq: None,
+        occurred_at: start() - Duration::hours(1),
+        warnings: Vec::new(),
+        to_asset: Some(to_asset.to_string()),
+        to_quantity: Some(decimal(to_quantity)),
+    }
+}
+
+#[tokio::test]
+async fn swap_proposal_preview_orders_outgoing_leg_first_and_approval_uses_v2_hash() {
+    let clock = MovingClock::starting();
+    let salts = CounterSalt::default();
+    let store = funded_store(&salts, &clock).await;
+    record_event(&store, &clock, &salts, buy_draft("ETH", "2", "100"))
+        .await
+        .unwrap();
+
+    let single = create_proposals(
+        &store,
+        &clock,
+        ProposalSource::Assistant,
+        "swap eth into aaa",
+        vec![swap_input("ETH", "2", "AAA", "10", "250", Some("5"))],
+    )
+    .await
+    .unwrap();
+    let single_preview = preview_proposal_batch(&store, &store, &clock, single.batch_id)
+        .await
+        .unwrap();
+    let single_delta = single_preview.delta.unwrap();
+    assert_eq!(single_delta.cash, Decimal::ZERO);
+    assert_eq!(single_delta.realized_pnl, decimal("45"));
+    assert_eq!(
+        single_delta.positions,
+        vec![
+            PositionDelta {
+                asset: "ETH".to_string(),
+                quantity: decimal("-2"),
+                cost: decimal("-200"),
+            },
+            PositionDelta {
+                asset: "AAA".to_string(),
+                quantity: decimal("10"),
+                cost: decimal("245"),
+            },
+        ]
+    );
+
+    let multi = create_proposals(
+        &store,
+        &clock,
+        ProposalSource::Assistant,
+        "two swaps",
+        vec![
+            swap_input("ETH", "1", "AAA", "5", "125", Some("2")),
+            swap_input("ABC", "1", "ZZZ", "2", "220", Some("3")),
+        ],
+    )
+    .await
+    .unwrap();
+    let multi_preview = preview_proposal_batch(&store, &store, &clock, multi.batch_id)
+        .await
+        .unwrap();
+    let multi_delta = multi_preview.delta.unwrap();
+    let assets_in_order: Vec<&str> = multi_delta
+        .positions
+        .iter()
+        .map(|position| position.asset.as_str())
+        .collect();
+    assert_eq!(assets_in_order, vec!["ABC", "ETH", "AAA", "ZZZ"]);
+
+    let approved = approve_proposal_batch(&store, &clock, &salts, single.batch_id)
+        .await
+        .unwrap();
+    assert_eq!(approved.events.len(), 1);
+    assert_eq!(approved.events[0].hash_version, CURRENT_HASH_VERSION);
+    assert_eq!(approved.events[0].event.event_type, EventType::Swap);
+    assert_eq!(approved.events[0].event.to_asset.as_deref(), Some("AAA"));
+    assert_eq!(approved.events[0].event.to_quantity, Some(decimal("10")));
+    assert_eq!(
+        verify_history(&store).await.unwrap(),
+        Some((approved.events[0].event.seq, approved.events[0].chain_hash))
+    );
+}
+
+#[tokio::test]
+async fn swap_proposal_validation_rejects_typed_errors_and_invalid_numeric_fields() {
+    let clock = MovingClock::starting();
+    let store = InMemoryLedgerStore::default();
+
+    let mut with_price = swap_input("ETH", "1", "BTC", "0.02", "2000", None);
+    with_price.price_usd = Some(decimal("2000"));
+    let typed_cases = [
+        (
+            "cash_source",
+            swap_input("USDT", "100", "BTC", "0.002", "100", None),
+            LedgerError::SwapCashAsset { seq: 0 },
+        ),
+        (
+            "cash_destination",
+            swap_input("ETH", "1", "USDT", "2000", "2000", None),
+            LedgerError::SwapCashAsset { seq: 0 },
+        ),
+        (
+            "same_asset",
+            swap_input("ETH", "1", "ETH", "1", "2000", None),
+            LedgerError::SwapSameAsset { seq: 0 },
+        ),
+        (
+            "with_price",
+            with_price,
+            LedgerError::SwapPriceNotAllowed { seq: 0 },
+        ),
+        (
+            "fee_equals_amount",
+            swap_input("ETH", "1", "BTC", "0.02", "2000", Some("2000")),
+            LedgerError::SwapFeeNotBelowAmount { seq: 0 },
+        ),
+    ];
+
+    for (label, input, expected) in typed_cases {
+        let rejected = create_proposals(
+            &store,
+            &clock,
+            ProposalSource::Assistant,
+            label,
+            vec![input],
+        )
+        .await;
+        assert!(
+            matches!(
+                &rejected,
+                Err(AppError::ProposalRejected {
+                    batch_ord: 0,
+                    rejection: DraftRejection::Rule(error)
+                }) if *error == expected
+            ),
+            "{label}: {rejected:?}"
+        );
+    }
+
+    let invalid_numeric_cases = [
+        (
+            "zero_quantity",
+            swap_input("ETH", "0", "BTC", "0.02", "2000", None),
+        ),
+        (
+            "negative_to_quantity",
+            swap_input("ETH", "1", "BTC", "-0.02", "2000", None),
+        ),
+        (
+            "negative_fee",
+            swap_input("ETH", "1", "BTC", "0.02", "2000", Some("-1")),
+        ),
+        (
+            "to_quantity_nineteen_decimals",
+            swap_input("ETH", "1", "BTC", "0.0000000000000000001", "2000", None),
+        ),
+        (
+            "amount_nine_decimals",
+            swap_input("ETH", "1", "BTC", "0.02", "2000.000000001", None),
+        ),
+    ];
+
+    for (label, input) in invalid_numeric_cases {
+        let rejected = create_proposals(
+            &store,
+            &clock,
+            ProposalSource::Assistant,
+            label,
+            vec![input],
+        )
+        .await;
+        assert!(
+            matches!(
+                rejected,
+                Err(AppError::ProposalRejected { batch_ord: 0, .. })
+            ),
+            "{label} seharusnya ditolak saat create_proposals: {rejected:?}"
+        );
+    }
+    assert_eq!(count_pending_batches(&store).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn swap_proposal_rejects_zero_amount_missing_amount_and_negative_zero_fee() {
+    let zero_amount_zero_fee = swap_input("ETH", "1", "BTC", "0.02", "0", Some("0"));
+    assert!(matches!(
+        normalize_draft(zero_amount_zero_fee.clone(), ProposalSource::Assistant),
+        Err(DraftRejection::Rule(LedgerError::InvalidEvent {
+            seq: 0,
+            ..
+        }))
+    ));
+
+    let mut missing_amount = swap_input("ETH", "1", "BTC", "0.02", "100", None);
+    missing_amount.amount_usd = None;
+    assert!(matches!(
+        normalize_draft(missing_amount.clone(), ProposalSource::Assistant),
+        Err(DraftRejection::Rule(LedgerError::InvalidEvent {
+            seq: 0,
+            ..
+        }))
+    ));
+
+    let mut missing_amount_with_usdt = swap_input("USDT", "1", "BTC", "0.02", "100", None);
+    missing_amount_with_usdt.amount_usd = None;
+    assert_eq!(
+        normalize_draft(missing_amount_with_usdt, ProposalSource::Assistant),
+        Err(DraftRejection::Rule(LedgerError::SwapCashAsset { seq: 0 }))
+    );
+
+    let negative_zero = -Decimal::ZERO;
+    assert!(negative_zero.is_sign_negative());
+    let mut negative_zero_fee = swap_input("ETH", "1", "BTC", "0.02", "100", None);
+    negative_zero_fee.fee_usd = Some(negative_zero);
+    assert!(matches!(
+        normalize_draft(negative_zero_fee.clone(), ProposalSource::Assistant),
+        Err(DraftRejection::Rule(LedgerError::InvalidEvent {
+            seq: 0,
+            ..
+        }))
+    ));
+
+    let nine_decimal_fee = swap_input("ETH", "1", "BTC", "0.02", "100", Some("0.000000001"));
+    assert!(matches!(
+        normalize_draft(nine_decimal_fee, ProposalSource::Assistant),
+        Err(DraftRejection::Rule(LedgerError::InvalidEvent {
+            seq: 0,
+            ..
+        }))
+    ));
+
+    let clock = MovingClock::starting();
+    let store = InMemoryLedgerStore::default();
+    let valid_batch = create_proposals(
+        &store,
+        &clock,
+        ProposalSource::Assistant,
+        "valid swap",
+        vec![swap_input("ETH", "1", "BTC", "0.02", "2000", Some("2"))],
+    )
+    .await
+    .unwrap();
+    let proposal_id = valid_batch.proposals[0].id;
+
+    for (label, bad_input) in [
+        ("zero_amount_zero_fee", zero_amount_zero_fee),
+        ("missing_amount", missing_amount),
+        ("negative_zero_fee", negative_zero_fee),
+    ] {
+        let updated = update_proposal_draft(&store, &clock, proposal_id, bad_input).await;
+        assert!(
+            matches!(
+                updated,
+                Err(AppError::ProposalRejected {
+                    batch_ord: 0,
+                    rejection: DraftRejection::Rule(LedgerError::InvalidEvent { seq: 0, .. }),
+                })
+            ),
+            "{label}: {updated:?}"
+        );
+    }
+
+    let unchanged = store.load_proposal(proposal_id).await.unwrap().unwrap();
+    assert_eq!(unchanged.draft.amount_usd, decimal("2000"));
+    assert_eq!(unchanged.draft.fee_usd, decimal("2"));
 }

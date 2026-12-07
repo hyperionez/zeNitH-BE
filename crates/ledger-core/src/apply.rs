@@ -62,6 +62,17 @@ pub(crate) fn apply_event(state: &mut LedgerState, event: &Event) -> Result<(), 
             let released_cost = release_from_position(state, event)?;
             state.realized_pnl = subtract(seq, state.realized_pnl, released_cost)?;
         }
+        EventType::Swap => {
+            let released_cost = release_from_position(state, event)?;
+            let acquired_cost = subtract(seq, amount, fee)?;
+            let (to_asset, to_quantity) = to_asset_and_quantity(event)?;
+            add_holding(state, seq, to_asset, to_quantity, acquired_cost)?;
+            state.realized_pnl = add(
+                seq,
+                state.realized_pnl,
+                subtract(seq, subtract(seq, amount, released_cost)?, fee)?,
+            )?;
+        }
         EventType::Reversal => {}
     }
 
@@ -94,12 +105,32 @@ fn asset_and_quantity(event: &Event) -> Result<(&String, Decimal), LedgerError> 
     }
 }
 
+fn to_asset_and_quantity(event: &Event) -> Result<(&String, Decimal), LedgerError> {
+    match (&event.to_asset, event.to_quantity) {
+        (Some(to_asset), Some(to_quantity)) => Ok((to_asset, to_quantity)),
+        _ => Err(LedgerError::InvalidEvent {
+            seq: event.seq,
+            reason: format!("{:?} tanpa to_asset/to_quantity", event.event_type),
+        }),
+    }
+}
+
+fn add_holding(
+    state: &mut LedgerState,
+    seq: u64,
+    asset: &str,
+    quantity: Decimal,
+    cost: Decimal,
+) -> Result<(), LedgerError> {
+    let position = state.positions.entry(asset.to_string()).or_default();
+    position.quantity = add(seq, position.quantity, quantity)?;
+    position.cost = add(seq, position.cost, cost)?;
+    Ok(())
+}
+
 fn add_to_position(state: &mut LedgerState, event: &Event) -> Result<(), LedgerError> {
     let (asset, quantity) = asset_and_quantity(event)?;
-    let position = state.positions.entry(asset.clone()).or_default();
-    position.quantity = add(event.seq, position.quantity, quantity)?;
-    position.cost = add(event.seq, position.cost, event.amount_usd)?;
-    Ok(())
+    add_holding(state, event.seq, asset, quantity, event.amount_usd)
 }
 
 fn release_from_position(state: &mut LedgerState, event: &Event) -> Result<Decimal, LedgerError> {

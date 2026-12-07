@@ -1,8 +1,12 @@
 use std::future::Future;
 
 use chrono::{DateTime, SubsecRound, Utc};
-use ledger_core::{replay, trade_amount, validate_draft_fields, Event, EventType, LedgerError};
-use ledger_hash::{canonical_payload, chain_hash, leaf_hash, GENESIS_HASH};
+use ledger_core::{
+    replay, trade_amount, validate_draft_fields, validate_swap_event, Event, EventType, LedgerError,
+};
+use ledger_hash::{
+    canonical_payload_for_version, chain_hash, leaf_hash, CURRENT_HASH_VERSION, GENESIS_HASH,
+};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -152,6 +156,10 @@ pub struct ProposalDraft {
     pub reverses_seq: Option<u64>,
     pub occurred_at: DateTime<Utc>,
     pub source: ProposalSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_asset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_quantity: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,6 +294,8 @@ pub struct DraftInput {
     pub reverses_seq: Option<u64>,
     pub occurred_at: DateTime<Utc>,
     pub warnings: Vec<ProposalWarning>,
+    pub to_asset: Option<String>,
+    pub to_quantity: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -400,21 +410,28 @@ pub(crate) fn draft_event(draft: &ProposalDraft, seq: u64, recorded_at: DateTime
         occurred_at: Some(stored_timestamp(draft.occurred_at)),
         recorded_at: Some(stored_timestamp(recorded_at)),
         source: Some(draft.source.as_code().to_string()),
+        to_asset: draft.to_asset.clone(),
+        to_quantity: draft.to_quantity,
     }
 }
 
+fn normalized_symbol(symbol: Option<String>) -> Result<Option<String>, DraftRejection> {
+    let symbol = symbol
+        .map(|symbol| symbol.trim().to_string())
+        .filter(|symbol| !symbol.is_empty());
+    if let Some(symbol) = &symbol {
+        validate_asset_symbol(symbol).map_err(|error| invalid_draft(error.to_string()))?;
+    }
+    Ok(symbol)
+}
+
 pub fn normalize_draft(
-    input: DraftInput,
+    mut input: DraftInput,
     source: ProposalSource,
 ) -> Result<(ProposalDraft, Vec<ProposalWarning>), DraftRejection> {
-    let mut warnings = input.warnings;
-    let asset = input
-        .asset
-        .map(|asset| asset.trim().to_string())
-        .filter(|asset| !asset.is_empty());
-    if let Some(asset) = &asset {
-        validate_asset_symbol(asset).map_err(|error| invalid_draft(error.to_string()))?;
-    }
+    let mut warnings = std::mem::take(&mut input.warnings);
+    let asset = normalized_symbol(input.asset.take())?;
+    let to_asset = normalized_symbol(input.to_asset.take())?;
     if let Some(note) = &input.note {
         if note.chars().count() > MAX_PROPOSAL_NOTE_CHARS {
             return Err(invalid_draft(format!(
@@ -422,7 +439,9 @@ pub fn normalize_draft(
             )));
         }
     }
-    let amount_usd = if input.event_type.changes_position() {
+    let amount_usd = if input.event_type == EventType::Swap {
+        input.amount_usd.unwrap_or(Decimal::ZERO)
+    } else if input.event_type.changes_position() {
         let (Some(quantity), Some(price)) = (input.quantity, input.price_usd) else {
             return Err(invalid_draft(format!(
                 "{:?} wajib punya quantity dan price_usd",
@@ -454,7 +473,12 @@ pub fn normalize_draft(
         reverses_seq: input.reverses_seq,
         occurred_at: stored_timestamp(input.occurred_at),
         source,
+        to_asset,
+        to_quantity: input.to_quantity,
     };
+    if draft.event_type == EventType::Swap {
+        validate_swap_event(&draft_event(&draft, 0, draft.occurred_at))?;
+    }
     validate_draft_fields(&draft_event(&draft, 1, draft.occurred_at))?;
     warnings.sort_by_key(|warning| {
         !matches!(
@@ -661,6 +685,7 @@ pub fn summary_delta(
             });
         }
     }
+    positions.sort_by_key(|position| position.quantity >= Decimal::ZERO);
     Ok(SummaryDelta {
         cash: decimal_delta(after.cash, before.cash)?,
         capital: decimal_delta(after.capital, before.capital)?,
@@ -744,7 +769,8 @@ fn build_batch_events(
         validate_draft_fields(&event).map_err(|error| rejected(error.into()))?;
         events.push(event.clone());
         replay(&events).map_err(|error| rejected(error.into()))?;
-        let payload = canonical_payload(&event).map_err(|error| rejected(error.into()))?;
+        let payload = canonical_payload_for_version(&event, CURRENT_HASH_VERSION)
+            .map_err(|error| rejected(error.into()))?;
         let salt = salt_source.next_salt()?;
         let event_leaf_hash = leaf_hash(&salt, &payload);
         let event_chain_hash = chain_hash(&previous_chain_hash, &event_leaf_hash);
@@ -754,6 +780,7 @@ fn build_batch_events(
             salt,
             leaf_hash: event_leaf_hash,
             chain_hash: event_chain_hash,
+            hash_version: CURRENT_HASH_VERSION,
         });
     }
     Ok(appended)

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use chrono::{DateTime, TimeZone, Utc};
 use ledger_app::{
     cost_basis_history, record_event, reverse_event, AppError, Clock, CostBasisPoint, EventDraft,
-    InMemoryLedgerStore, SaltSource,
+    InMemoryLedgerStore, SaltSource, SwapRole,
 };
 use ledger_core::EventType;
 use ledger_hash::Hash;
@@ -49,6 +49,8 @@ fn deposit(amount: &str, day_of_month: u32) -> EventDraft {
         reverses_seq: None,
         occurred_at: noon(day_of_month),
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -72,6 +74,8 @@ fn trade(
         reverses_seq: None,
         occurred_at: noon(day_of_month),
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -103,6 +107,8 @@ fn point(
         price_usd: Some(decimal(price)),
         held_quantity: decimal(held),
         average_cost: average_cost.map(decimal),
+        swap_role: None,
+        counter_asset: None,
     }
 }
 
@@ -173,4 +179,113 @@ async fn an_invalid_symbol_is_rejected_before_loading() {
         matches!(result, Err(AppError::InvalidQuery(_))),
         "{result:?}"
     );
+}
+
+#[tokio::test]
+async fn swap_records_both_legs_with_half_even_prices_and_reversal_omits_both() {
+    let first_swap = EventDraft {
+        event_type: EventType::Swap,
+        asset: Some("ETH".to_string()),
+        quantity: Some(decimal("2")),
+        price_usd: None,
+        amount_usd: decimal("100.00000001"),
+        fee_usd: Decimal::ZERO,
+        note: None,
+        reverses_seq: None,
+        occurred_at: noon(3),
+        source: "manual".to_string(),
+        to_asset: Some("BTC".to_string()),
+        to_quantity: Some(decimal("2")),
+    };
+    let second_swap = EventDraft {
+        event_type: EventType::Swap,
+        asset: Some("ETH".to_string()),
+        quantity: Some(decimal("2")),
+        price_usd: None,
+        amount_usd: decimal("100.00000003"),
+        fee_usd: decimal("1"),
+        note: None,
+        reverses_seq: None,
+        occurred_at: noon(4),
+        source: "manual".to_string(),
+        to_asset: Some("BTC".to_string()),
+        to_quantity: Some(decimal("0.07")),
+    };
+    let store = ledger_with(vec![
+        deposit("10000", 1),
+        trade(EventType::Buy, "ETH", "4", "40", 2),
+        first_swap,
+        second_swap,
+    ])
+    .await;
+
+    let eth_history = cost_basis_history(&store, "ETH").await.unwrap();
+    assert_eq!(eth_history.len(), 3);
+    assert_eq!(
+        eth_history[1],
+        CostBasisPoint {
+            seq: 3,
+            occurred_at: noon(3),
+            event_type: EventType::Swap,
+            quantity: decimal("2"),
+            price_usd: Some(decimal("50.00000000")),
+            held_quantity: decimal("2"),
+            average_cost: Some(decimal("40")),
+            swap_role: Some(SwapRole::Outgoing),
+            counter_asset: Some("BTC".to_string()),
+        }
+    );
+    assert_eq!(
+        eth_history[2],
+        CostBasisPoint {
+            seq: 4,
+            occurred_at: noon(4),
+            event_type: EventType::Swap,
+            quantity: decimal("2"),
+            price_usd: Some(decimal("50.00000002")),
+            held_quantity: Decimal::ZERO,
+            average_cost: None,
+            swap_role: Some(SwapRole::Outgoing),
+            counter_asset: Some("BTC".to_string()),
+        }
+    );
+
+    let btc_history = cost_basis_history(&store, "BTC").await.unwrap();
+    assert_eq!(btc_history.len(), 2);
+    assert_eq!(
+        btc_history[0],
+        CostBasisPoint {
+            seq: 3,
+            occurred_at: noon(3),
+            event_type: EventType::Swap,
+            quantity: decimal("2"),
+            price_usd: Some(decimal("50.00000000")),
+            held_quantity: decimal("2"),
+            average_cost: Some(decimal("100.00000001") / decimal("2")),
+            swap_role: Some(SwapRole::Incoming),
+            counter_asset: Some("ETH".to_string()),
+        }
+    );
+    assert_eq!(btc_history[1].seq, 4);
+    assert_eq!(btc_history[1].event_type, EventType::Swap);
+    assert_eq!(btc_history[1].quantity, decimal("0.07"));
+    assert_eq!(btc_history[1].price_usd, Some(decimal("1414.28571471")));
+    assert_eq!(btc_history[1].held_quantity, decimal("2.07"));
+    assert_eq!(btc_history[1].swap_role, Some(SwapRole::Incoming));
+    assert_eq!(btc_history[1].counter_asset.as_deref(), Some("ETH"));
+
+    reverse_event(
+        &store,
+        &FixedClock(noon(28)),
+        &CounterSalt(AtomicU8::new(50)),
+        4,
+        "swap dibatalkan".to_string(),
+        noon(5),
+        "manual".to_string(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(cost_basis_history(&store, "ETH").await.unwrap().len(), 2);
+    assert_eq!(cost_basis_history(&store, "BTC").await.unwrap().len(), 1);
 }

@@ -467,7 +467,7 @@ pub async fn risk_report(
         .unwrap_or(through_day);
     let assets: BTreeSet<String> = events
         .iter()
-        .filter_map(|event| event.asset.clone())
+        .flat_map(|event| event.involved_assets().cloned())
         .chain([settings.benchmark_asset.clone()])
         .collect();
     let closes = load_daily_closes(prices, assets, first_day, through_day).await?;

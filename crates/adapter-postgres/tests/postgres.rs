@@ -11,7 +11,10 @@ use ledger_app::{
     MANUAL_SOURCE,
 };
 use ledger_core::{Event, EventType, LedgerError};
-use ledger_hash::{canonical_payload, chain_hash, leaf_hash, Hash, GENESIS_HASH};
+use ledger_hash::{
+    canonical_payload, chain_hash, leaf_hash, Hash, CURRENT_HASH_VERSION, GENESIS_HASH,
+    HASH_VERSION_V1,
+};
 use rust_decimal::Decimal;
 use sqlx::postgres::PgPool;
 use sqlx::AssertSqlSafe;
@@ -48,6 +51,8 @@ fn base_event(seq: u64, event_type: EventType, amount_usd: &str) -> Event {
         occurred_at: Some(timestamp(123_457)),
         recorded_at: Some(timestamp(987_654_321)),
         source: Some("manual".to_string()),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -61,6 +66,7 @@ fn seal(event: Event, previous_chain_hash: &Hash) -> StoredEvent {
         salt,
         leaf_hash: leaf,
         chain_hash: chain_hash(previous_chain_hash, &leaf),
+        hash_version: 1,
     }
 }
 
@@ -247,6 +253,8 @@ fn seed_draft(seq: i64) -> EventDraft {
         reverses_seq: None,
         occurred_at: seed_day(seq),
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     };
     let buy = |asset: &str| EventDraft {
         asset: Some(asset.to_string()),
@@ -477,6 +485,63 @@ async fn reversal_must_point_to_an_earlier_seq() {
     database.drop_database().await;
 }
 
+async fn insert_legacy_v1_row(pool: &PgPool, stored: &StoredEvent) {
+    let event = &stored.event;
+    let event_type = match event.event_type {
+        EventType::Deposit => "DEPOSIT",
+        EventType::Buy => "BUY",
+        EventType::Sell => "SELL",
+        _ => panic!("tipe legacy tidak didukung di helper tes"),
+    };
+    sqlx::query(
+        "INSERT INTO events (seq, event_id, type, occurred_at, recorded_at, \
+         asset, quantity, price_usd, amount_usd, fee_usd, source, note, reverses_seq, \
+         hash_version, salt, leaf_hash, chain_hash) \
+         VALUES ($1, $2, $3::text::event_type, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+    )
+    .bind(i64::try_from(event.seq).unwrap_or_else(|error| panic!("{error}")))
+    .bind(
+        event
+            .event_id
+            .unwrap_or_else(|| panic!("event_id wajib ada")),
+    )
+    .bind(event_type)
+    .bind(
+        event
+            .occurred_at
+            .unwrap_or_else(|| panic!("occurred_at wajib ada")),
+    )
+    .bind(
+        event
+            .recorded_at
+            .unwrap_or_else(|| panic!("recorded_at wajib ada")),
+    )
+    .bind(event.asset.as_deref())
+    .bind(event.quantity)
+    .bind(event.price_usd)
+    .bind(event.amount_usd)
+    .bind(event.fee_usd)
+    .bind(
+        event
+            .source
+            .as_deref()
+            .unwrap_or_else(|| panic!("source wajib ada")),
+    )
+    .bind(event.note.as_deref())
+    .bind(
+        event
+            .reverses_seq
+            .map(|seq| i64::try_from(seq).unwrap_or_else(|error| panic!("{error}"))),
+    )
+    .bind(i16::try_from(stored.hash_version).unwrap_or_else(|error| panic!("{error}")))
+    .bind(stored.salt.as_slice())
+    .bind(stored.leaf_hash.as_slice())
+    .bind(stored.chain_hash.as_slice())
+    .execute(pool)
+    .await
+    .unwrap_or_else(|error| panic!("insert_legacy_v1_row gagal: {error}"));
+}
+
 #[tokio::test]
 async fn ordering_migration_accepts_an_existing_valid_chain() {
     let Some(database) = TestDatabase::create_unmigrated().await else {
@@ -486,23 +551,31 @@ async fn ordering_migration_accepts_an_existing_valid_chain() {
         .run_to(2, &database.pool)
         .await
         .unwrap_or_else(|error| panic!("migrasi awal gagal: {error}"));
-    let mut drafts: Vec<EventDraft> = (1..=12).map(seed_draft).collect();
-    drafts.push(seed_draft(242));
-    for draft in drafts {
-        record_event(&database.store, &SystemClock, &OsSaltSource, draft)
-            .await
-            .unwrap();
+    let mut previous = GENESIS_HASH;
+    for seq in 1..=13_u64 {
+        let mut event = base_event(seq, EventType::Deposit, "100");
+        let day_offset = if seq == 13 {
+            242
+        } else {
+            i64::try_from(seq).unwrap()
+        };
+        event.occurred_at = Some(timestamp(day_offset * 86_400_000_000));
+        event.recorded_at = Some(timestamp(day_offset * 86_400_000_000 + 1_000_000));
+        let stored = seal(event, &previous);
+        assert_eq!(stored.hash_version, HASH_VERSION_V1);
+        insert_legacy_v1_row(&database.pool, &stored).await;
+        previous = stored.chain_hash;
     }
-    let head_before = verify_history(&database.store).await.unwrap();
+    let head_before = Some((13, previous));
 
     database.store.migrate().await.unwrap();
 
     assert_eq!(verify_history(&database.store).await.unwrap(), head_before);
-    assert!(matches!(head_before, Some((13, _))));
     let appended = record_event(&database.store, &SystemClock, &OsSaltSource, seed_draft(14))
         .await
         .unwrap();
     assert_eq!(appended.event.seq, 14);
+    assert_eq!(appended.hash_version, CURRENT_HASH_VERSION);
     assert!(matches!(
         verify_history(&database.store).await.unwrap(),
         Some((14, _))
@@ -568,6 +641,8 @@ async fn preview_matches_record_and_rejections_insert_nothing() {
         reverses_seq: None,
         occurred_at: seed_day(2),
         source: MANUAL_SOURCE.to_string(),
+        to_asset: None,
+        to_quantity: None,
     };
 
     let preview = preview_event(&database.store, &SystemClock, buy.clone())
@@ -742,7 +817,7 @@ async fn schema_check_reports_a_database_behind_the_application() {
         .map(|migration| migration.version)
         .max()
         .unwrap();
-    assert_eq!(latest, 8);
+    assert_eq!(latest, 10);
 
     let unmigrated = database.store.ensure_schema_current().await;
     assert!(
@@ -853,6 +928,116 @@ async fn cached_store_follows_other_writers_and_never_hides_tampering() {
         current_state(&database.store).await,
         Err(AppError::Tampered { seq: 2, .. })
     ));
+
+    database.drop_database().await;
+}
+
+#[tokio::test]
+async fn migration_nine_and_ten_preserve_v1_rows_and_support_mixed_v2_swap_chain() {
+    let Some(database) = TestDatabase::create_unmigrated().await else {
+        return;
+    };
+    sqlx::migrate!()
+        .run_to(8, &database.pool)
+        .await
+        .unwrap_or_else(|error| panic!("migrasi awal gagal: {error}"));
+
+    let deposit = seal(base_event(1, EventType::Deposit, "2000"), &GENESIS_HASH);
+    let mut buy_event = base_event(2, EventType::Buy, "1800");
+    buy_event.asset = Some("ETH".to_string());
+    buy_event.quantity = Some(decimal("2"));
+    buy_event.price_usd = Some(decimal("900"));
+    buy_event.occurred_at = Some(timestamp(86_400_000_000));
+    buy_event.recorded_at = Some(timestamp(86_401_000_000));
+    let buy = seal(buy_event, &deposit.chain_hash);
+    assert_eq!(deposit.hash_version, HASH_VERSION_V1);
+    assert_eq!(buy.hash_version, HASH_VERSION_V1);
+
+    insert_legacy_v1_row(&database.pool, &deposit).await;
+    insert_legacy_v1_row(&database.pool, &buy).await;
+
+    database.store.migrate().await.unwrap();
+    database.store.ensure_schema_current().await.unwrap();
+    assert_eq!(
+        verify_history(&database.store).await.unwrap(),
+        Some((2, buy.chain_hash))
+    );
+
+    let swap_draft = EventDraft {
+        event_type: EventType::Swap,
+        asset: Some("ETH".to_string()),
+        quantity: Some(decimal("1")),
+        price_usd: None,
+        amount_usd: decimal("1000"),
+        fee_usd: decimal("2"),
+        note: Some("tukar ke sol".to_string()),
+        reverses_seq: None,
+        occurred_at: timestamp(172_800_000_000),
+        source: MANUAL_SOURCE.to_string(),
+        to_asset: Some("SOL".to_string()),
+        to_quantity: Some(decimal("15")),
+    };
+    let stored_swap = record_event(&database.store, &SystemClock, &OsSaltSource, swap_draft)
+        .await
+        .unwrap();
+    assert_eq!(stored_swap.event.seq, 3);
+    assert_eq!(stored_swap.hash_version, CURRENT_HASH_VERSION);
+    assert_eq!(stored_swap.event.to_asset.as_deref(), Some("SOL"));
+    assert_eq!(stored_swap.event.to_quantity, Some(decimal("15")));
+
+    assert_eq!(
+        verify_history(&database.store).await.unwrap(),
+        Some((3, stored_swap.chain_hash))
+    );
+    let loaded = database.store.load_all().await.unwrap();
+    assert_eq!(loaded.len(), 3);
+    assert_eq!(loaded[0].hash_version, HASH_VERSION_V1);
+    assert_eq!(loaded[1].hash_version, HASH_VERSION_V1);
+    assert_eq!(loaded[2].hash_version, CURRENT_HASH_VERSION);
+    assert_eq!(loaded[0].event.to_asset, None);
+    assert_eq!(loaded[0].event.to_quantity, None);
+    assert_eq!(loaded[2].event.to_asset.as_deref(), Some("SOL"));
+    assert_eq!(loaded[2].event.to_quantity, Some(decimal("15")));
+
+    let detail = event_detail(&database.store, 3).await.unwrap();
+    assert_eq!(detail.stored_event, stored_swap);
+
+    let by_to_asset = list_events(
+        &database.store,
+        &EventFilter {
+            asset: Some("sol".to_string()),
+            ..EventFilter::default()
+        },
+        PageRequest {
+            page: 1,
+            size: PageSize::Ten,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(by_to_asset.total, 1);
+    assert_eq!(by_to_asset.items[0].stored_event, stored_swap);
+
+    let by_from_asset = list_events(
+        &database.store,
+        &EventFilter {
+            asset: Some("eth".to_string()),
+            ..EventFilter::default()
+        },
+        PageRequest {
+            page: 1,
+            size: PageSize::Ten,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(by_from_asset.total, 2);
+    let eth_seqs: Vec<u64> = by_from_asset
+        .items
+        .iter()
+        .map(|item| item.stored_event.event.seq)
+        .collect();
+    assert_eq!(eth_seqs, vec![3, 2]);
 
     database.drop_database().await;
 }

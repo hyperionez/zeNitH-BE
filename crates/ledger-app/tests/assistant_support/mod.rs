@@ -208,6 +208,8 @@ fn event(
         reverses_seq: None,
         occurred_at,
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 

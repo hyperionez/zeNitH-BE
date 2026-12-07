@@ -9,7 +9,6 @@ use ledger_app::{
     SettingsStore, StoredCategory, StoredEvent, DAILY_CLOSE_HOUR,
 };
 use ledger_core::{Event, EventType};
-use ledger_hash::HASH_VERSION;
 use rust_decimal::Decimal;
 use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgPool, PgRow};
@@ -37,7 +36,8 @@ macro_rules! select_event_views {
     () => {
         "SELECT e.seq, e.event_id, e.type::text AS event_type, e.occurred_at, e.recorded_at, \
          e.asset, e.quantity, e.price_usd, e.amount_usd, e.fee_usd, e.source, e.note, \
-         e.reverses_seq, e.salt, e.leaf_hash, e.chain_hash, r.seq AS reversed_by \
+         e.reverses_seq, e.to_asset, e.to_quantity, e.hash_version, \
+         e.salt, e.leaf_hash, e.chain_hash, r.seq AS reversed_by \
          FROM events e LEFT JOIN events r ON r.reverses_seq = e.seq "
     };
 }
@@ -45,7 +45,8 @@ macro_rules! select_event_views {
 macro_rules! event_filter {
     () => {
         "WHERE (cardinality($1::text[]) = 0 OR e.type::text = ANY($1::text[])) \
-         AND ($2::text IS NULL OR lower(e.asset) = lower($2::text)) \
+         AND ($2::text IS NULL OR lower(e.asset) = lower($2::text) \
+              OR lower(e.to_asset) = lower($2::text)) \
          AND ($3::timestamptz IS NULL OR e.occurred_at >= $3::timestamptz) \
          AND ($4::timestamptz IS NULL OR e.occurred_at <= $4::timestamptz) \
          AND ($5::text IS NULL OR strpos(lower(e.note), lower($5::text)) > 0) "
@@ -65,17 +66,18 @@ const COUNT_FILTERED_EVENTS: &str = concat!("SELECT COUNT(*) FROM events e ", ev
 const SELECT_ALL_EVENTS: &str =
     "SELECT seq, event_id, type::text AS event_type, occurred_at, recorded_at, \
      asset, quantity, price_usd, amount_usd, fee_usd, source, note, reverses_seq, \
-     salt, leaf_hash, chain_hash FROM events ORDER BY seq";
+     to_asset, to_quantity, hash_version, salt, leaf_hash, chain_hash FROM events ORDER BY seq";
 
 const SELECT_HEAD: &str = "SELECT seq, chain_hash FROM events ORDER BY seq DESC LIMIT 1";
 
 const SELECT_EXPORTED_EVENTS: &str =
-    "SELECT seq, event_id, type::text AS event_type, occurred_at, recorded_at,      asset, quantity, price_usd, amount_usd, fee_usd, source, note, reverses_seq,      hash_version, salt, leaf_hash, chain_hash FROM events ORDER BY seq";
+    "SELECT seq, event_id, type::text AS event_type, occurred_at, recorded_at,      asset, quantity, price_usd, amount_usd, fee_usd, source, note, reverses_seq,      to_asset, to_quantity, hash_version, salt, leaf_hash, chain_hash      FROM events ORDER BY seq";
 
 const INSERT_EVENT: &str = "INSERT INTO events (seq, event_id, type, occurred_at, recorded_at, \
      asset, quantity, price_usd, amount_usd, fee_usd, source, note, reverses_seq, \
-     hash_version, salt, leaf_hash, chain_hash) \
-     VALUES ($1, $2, $3::text::event_type, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)";
+     hash_version, salt, leaf_hash, chain_hash, to_asset, to_quantity) \
+     VALUES ($1, $2, $3::text::event_type, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
+     $16, $17, $18, $19)";
 
 const INSERT_CLOSES: &str = "INSERT INTO prices_1h (asset, hour_start, close, source)      SELECT $1, batch.hour_start, batch.close, $4      FROM unnest($2::timestamptz[], $3::numeric[]) AS batch(hour_start, close)      ON CONFLICT DO NOTHING";
 
@@ -176,12 +178,13 @@ impl PostgresLedgerStore {
             return Err(AppError::Store(RESTORE_TARGET_NOT_EMPTY.to_string()));
         }
         for exported in events {
-            insert_event(
-                &mut transaction,
-                &exported.stored_event,
-                exported.hash_version,
-            )
-            .await?;
+            if exported.hash_version != exported.stored_event.hash_version {
+                return Err(AppError::Store(format!(
+                    "event #{}: hash_version ekspor tidak sama dengan event",
+                    exported.stored_event.event.seq
+                )));
+            }
+            insert_event(&mut transaction, &exported.stored_event).await?;
         }
         upsert_settings(&mut transaction, settings).await?;
         transaction.commit().await.map_err(database_error)
@@ -231,7 +234,7 @@ impl LedgerStore for PostgresLedgerStore {
         lock_ledger(&mut transaction).await?;
         let stored_events = load_events(&mut transaction).await?;
         let next = build_next(&stored_events)?;
-        insert_event(&mut transaction, &next, HASH_VERSION).await?;
+        insert_event(&mut transaction, &next).await?;
         transaction.commit().await.map_err(store_error)?;
         Ok(next)
     }
@@ -245,7 +248,7 @@ impl LedgerStore for PostgresLedgerStore {
         let stored_events = load_events(&mut transaction).await?;
         let batch = build_batch(&stored_events)?;
         for stored_event in &batch {
-            insert_event(&mut transaction, stored_event, HASH_VERSION).await?;
+            insert_event(&mut transaction, stored_event).await?;
         }
         transaction.commit().await.map_err(store_error)?;
         Ok(batch)
@@ -260,10 +263,10 @@ impl LedgerExport for PostgresLedgerStore {
             .map_err(store_error)?;
         rows.iter()
             .map(|row| {
-                let hash_version: i16 = row.try_get("hash_version").map_err(store_error)?;
+                let stored_event = stored_event_from_row(row)?;
                 Ok(ExportedEvent {
-                    stored_event: stored_event_from_row(row)?,
-                    hash_version: u32::try_from(hash_version).map_err(store_error)?,
+                    hash_version: stored_event.hash_version,
+                    stored_event,
                 })
             })
             .collect()
@@ -579,7 +582,6 @@ async fn load_events(connection: &mut PgConnection) -> Result<Vec<StoredEvent>, 
 async fn insert_event(
     connection: &mut PgConnection,
     stored_event: &StoredEvent,
-    hash_version: u32,
 ) -> Result<(), AppError> {
     let event = &stored_event.event;
     let seq = event.seq;
@@ -589,7 +591,7 @@ async fn insert_event(
     let recorded_at = event.recorded_at.ok_or_else(|| missing("recorded_at"))?;
     let source = event.source.as_deref().ok_or_else(|| missing("source"))?;
     let reverses_seq = event.reverses_seq.map(to_database_seq).transpose()?;
-    let hash_version = i16::try_from(hash_version).map_err(store_error)?;
+    let hash_version = i16::try_from(stored_event.hash_version).map_err(store_error)?;
 
     sqlx::query(INSERT_EVENT)
         .bind(to_database_seq(seq)?)
@@ -609,6 +611,8 @@ async fn insert_event(
         .bind(stored_event.salt.as_slice())
         .bind(stored_event.leaf_hash.as_slice())
         .bind(stored_event.chain_hash.as_slice())
+        .bind(event.to_asset.as_deref())
+        .bind(event.to_quantity)
         .execute(&mut *connection)
         .await
         .map_err(database_error)?;
@@ -632,12 +636,16 @@ fn stored_event_from_row(row: &PgRow) -> Result<StoredEvent, AppError> {
         occurred_at: Some(row.try_get("occurred_at").map_err(store_error)?),
         recorded_at: Some(row.try_get("recorded_at").map_err(store_error)?),
         source: Some(row.try_get("source").map_err(store_error)?),
+        to_asset: row.try_get("to_asset").map_err(store_error)?,
+        to_quantity: row.try_get("to_quantity").map_err(store_error)?,
     };
+    let hash_version: i16 = row.try_get("hash_version").map_err(store_error)?;
     Ok(StoredEvent {
         event,
         salt: row.try_get("salt").map_err(store_error)?,
         leaf_hash: row.try_get("leaf_hash").map_err(store_error)?,
         chain_hash: row.try_get("chain_hash").map_err(store_error)?,
+        hash_version: u32::try_from(hash_version).map_err(store_error)?,
     })
 }
 
@@ -662,6 +670,7 @@ fn event_type_name(event_type: EventType) -> &'static str {
         EventType::FiatSell => "FIAT_SELL",
         EventType::Airdrop => "AIRDROP",
         EventType::CoinLoss => "COIN_LOSS",
+        EventType::Swap => "SWAP",
     }
 }
 
@@ -678,6 +687,7 @@ fn parse_event_type(name: &str) -> Result<EventType, AppError> {
         "FIAT_SELL" => Ok(EventType::FiatSell),
         "AIRDROP" => Ok(EventType::Airdrop),
         "COIN_LOSS" => Ok(EventType::CoinLoss),
+        "SWAP" => Ok(EventType::Swap),
         unknown => Err(AppError::Store(format!(
             "tipe event tidak dikenal: {unknown}"
         ))),
@@ -715,7 +725,7 @@ pub fn sqlstate(error: &AppError) -> Option<&str> {
 mod tests {
     use super::*;
 
-    const ALL_EVENT_TYPES: [EventType; 11] = [
+    const ALL_EVENT_TYPES: [EventType; 12] = [
         EventType::Buy,
         EventType::Sell,
         EventType::Deposit,
@@ -727,6 +737,7 @@ mod tests {
         EventType::FiatSell,
         EventType::Airdrop,
         EventType::CoinLoss,
+        EventType::Swap,
     ];
 
     #[test]

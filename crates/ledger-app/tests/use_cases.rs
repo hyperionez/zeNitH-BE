@@ -4,11 +4,14 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ledger_app::{
-    current_state, record_event, reverse_event, verify_history, AppError, Clock, DraftRejection,
-    EventDraft, LedgerStore, SaltSource, StoredEvent,
+    current_state, preview_event, record_event, reverse_event, verify_history, AppError, Clock,
+    DraftRejection, EventDraft, LedgerStore, SaltSource, StoredEvent,
 };
 use ledger_core::{Event, EventType, LedgerError, LedgerState, Position};
-use ledger_hash::{canonical_payload, chain_hash, leaf_hash, Hash, HashError, GENESIS_HASH};
+use ledger_hash::{
+    canonical_payload, canonical_payload_for_version, chain_hash, leaf_hash, Hash, HashError,
+    CURRENT_HASH_VERSION, GENESIS_HASH, HASH_VERSION_V1, HASH_VERSION_V2,
+};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
@@ -103,6 +106,8 @@ fn cash_draft(event_type: EventType, amount_usd: i64) -> EventDraft {
         reverses_seq: None,
         occurred_at: base_time(),
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -118,6 +123,8 @@ fn buy_draft(asset: &str, quantity: i64, price_usd: i64, fee_usd: i64) -> EventD
         reverses_seq: None,
         occurred_at: base_time(),
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -137,7 +144,7 @@ async fn deposit_then_buy_is_stored_chained_and_replayed() {
     .unwrap();
     record_event(&store, &clock, &salt_source, buy_draft("ABC", 2, 150, 1))
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("append_v1_event gagal: {error}"));
 
     let stored_events = store.snapshot();
     let stored_seqs: Vec<u64> = stored_events
@@ -147,9 +154,10 @@ async fn deposit_then_buy_is_stored_chained_and_replayed() {
     assert_eq!(stored_seqs, vec![1, 2]);
 
     let first_event = &stored_events[0];
+    assert_eq!(first_event.hash_version, CURRENT_HASH_VERSION);
     let first_leaf_hash = leaf_hash(
         &first_event.salt,
-        &canonical_payload(&first_event.event).unwrap(),
+        &canonical_payload_for_version(&first_event.event, first_event.hash_version).unwrap(),
     );
     assert_eq!(first_event.leaf_hash, first_leaf_hash);
     assert_eq!(
@@ -224,7 +232,7 @@ async fn reversing_a_buy_restores_the_state_without_it() {
     let state_before_buy = current_state(&store).await.unwrap();
     record_event(&store, &clock, &salt_source, buy_draft("ABC", 2, 150, 1))
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("append_v1_event gagal: {error}"));
 
     let reversal = reverse_event(
         &store,
@@ -262,7 +270,7 @@ async fn verify_history_returns_head_and_detects_tampering() {
     .unwrap();
     let head_event = record_event(&store, &clock, &salt_source, buy_draft("ABC", 2, 150, 1))
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("append_v1_event gagal: {error}"));
     assert_eq!(
         verify_history(&store).await.unwrap(),
         Some((2, head_event.chain_hash))
@@ -289,7 +297,7 @@ async fn timestamps_are_stored_truncated_to_microseconds() {
 
     let stored_event = record_event(&store, &clock, &salt_source, deposit)
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("append_v1_event gagal: {error}"));
 
     assert_eq!(
         stored_event.event.occurred_at,
@@ -316,7 +324,7 @@ async fn record_event_refuses_to_append_onto_a_tampered_history() {
     .unwrap();
     record_event(&store, &clock, &salt_source, buy_draft("ABC", 2, 150, 1))
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("append_v1_event gagal: {error}"));
     store.overwrite_note(1, "diubah diam-diam");
     let tampered_snapshot = store.snapshot();
 
@@ -426,6 +434,8 @@ async fn stored_unused_fields_still_verify_while_new_drafts_with_them_are_reject
         occurred_at: Some(base_time()),
         recorded_at: Some(base_time()),
         source: Some("legacy".to_string()),
+        to_asset: None,
+        to_quantity: None,
     };
     store
         .append_with(|_| {
@@ -436,10 +446,11 @@ async fn stored_unused_fields_still_verify_while_new_drafts_with_them_are_reject
                 salt,
                 leaf_hash: leaf,
                 chain_hash: chain_hash(&GENESIS_HASH, &leaf),
+                hash_version: 1,
             })
         })
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("append_v1_event gagal: {error}"));
 
     assert_eq!(
         verify_history(&store).await.unwrap().map(|(seq, _)| seq),
@@ -546,7 +557,7 @@ async fn reversal_draft_must_have_zero_amount() {
     };
     record_event(&store, &clock, &salt_source, reversal)
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("append_v1_event gagal: {error}"));
     assert_eq!(current_state(&store).await.unwrap().cash, Decimal::ZERO);
 }
 
@@ -567,6 +578,8 @@ async fn stored_reversal_with_amount_still_replays_and_verifies() {
         occurred_at: Some(base_time()),
         recorded_at: Some(base_time()),
         source: Some("legacy".to_string()),
+        to_asset: None,
+        to_quantity: None,
     };
     for event in [
         legacy_event(1, EventType::Deposit, None),
@@ -575,7 +588,10 @@ async fn stored_reversal_with_amount_still_replays_and_verifies() {
         store
             .append_with(|stored_events| {
                 let salt = [9; 32];
-                let leaf = leaf_hash(&salt, &canonical_payload(&event)?);
+                let leaf = leaf_hash(
+                    &salt,
+                    &canonical_payload_for_version(&event, HASH_VERSION_V1)?,
+                );
                 let previous = stored_events
                     .last()
                     .map_or(GENESIS_HASH, |stored_event| stored_event.chain_hash);
@@ -584,6 +600,7 @@ async fn stored_reversal_with_amount_still_replays_and_verifies() {
                     salt,
                     leaf_hash: leaf,
                     chain_hash: chain_hash(&previous, &leaf),
+                    hash_version: HASH_VERSION_V1,
                 })
             })
             .await
@@ -595,4 +612,484 @@ async fn stored_reversal_with_amount_still_replays_and_verifies() {
         Some(2)
     );
     assert_eq!(current_state(&store).await.unwrap().cash, Decimal::ZERO);
+}
+
+fn swap_draft(
+    asset: &str,
+    quantity: Decimal,
+    to_asset: &str,
+    to_quantity: Decimal,
+    amount_usd: Decimal,
+    fee_usd: Decimal,
+) -> EventDraft {
+    EventDraft {
+        event_type: EventType::Swap,
+        asset: Some(asset.to_string()),
+        quantity: Some(quantity),
+        price_usd: None,
+        amount_usd,
+        fee_usd,
+        note: None,
+        reverses_seq: None,
+        occurred_at: base_time(),
+        source: "manual".to_string(),
+        to_asset: Some(to_asset.to_string()),
+        to_quantity: Some(to_quantity),
+    }
+}
+
+#[tokio::test]
+async fn swap_is_previewed_stored_with_v2_hash_replayed_and_reversible() {
+    let store = InMemoryStore::default();
+    let clock = fixed_clock();
+    let salt_source = CounterSaltSource::default();
+
+    record_event(
+        &store,
+        &clock,
+        &salt_source,
+        cash_draft(EventType::Deposit, 2000),
+    )
+    .await
+    .unwrap();
+    record_event(&store, &clock, &salt_source, buy_draft("ETH", 1, 1800, 0))
+        .await
+        .unwrap_or_else(|error| panic!("append_v1_event gagal: {error}"));
+    let state_before_swap = current_state(&store).await.unwrap();
+
+    let draft = swap_draft(
+        "ETH",
+        Decimal::ONE,
+        "BTC",
+        Decimal::new(2, 2),
+        Decimal::from(2000),
+        Decimal::from(4),
+    );
+    let preview = preview_event(&store, &clock, draft.clone()).await.unwrap();
+    assert_eq!(preview.before.cash, Decimal::from(200));
+    assert_eq!(preview.after.cash, Decimal::from(200));
+    assert_eq!(preview.after.realized_pnl, Decimal::from(196));
+    assert_eq!(preview.after.positions.len(), 1);
+    assert_eq!(preview.after.positions[0].asset, "BTC");
+    assert_eq!(preview.after.positions[0].quantity, Decimal::new(2, 2));
+    assert_eq!(preview.after.positions[0].cost, Decimal::from(1996));
+
+    let stored_swap = record_event(&store, &clock, &salt_source, draft)
+        .await
+        .unwrap_or_else(|error| panic!("append_v1_event gagal: {error}"));
+    assert_eq!(stored_swap.hash_version, CURRENT_HASH_VERSION);
+    assert_eq!(stored_swap.hash_version, HASH_VERSION_V2);
+    assert_eq!(stored_swap.event.to_asset.as_deref(), Some("BTC"));
+    assert_eq!(stored_swap.event.to_quantity, Some(Decimal::new(2, 2)));
+    let expected_leaf = leaf_hash(
+        &stored_swap.salt,
+        &canonical_payload_for_version(&stored_swap.event, HASH_VERSION_V2).unwrap(),
+    );
+    assert_eq!(stored_swap.leaf_hash, expected_leaf);
+    assert_eq!(
+        current_state(&store).await.unwrap(),
+        LedgerState {
+            cash: Decimal::from(200),
+            capital: Decimal::from(2000),
+            realized_pnl: Decimal::from(196),
+            positions: BTreeMap::from([(
+                "BTC".to_string(),
+                Position {
+                    quantity: Decimal::new(2, 2),
+                    cost: Decimal::from(1996),
+                },
+            )]),
+        }
+    );
+
+    let reversal = reverse_event(
+        &store,
+        &clock,
+        &salt_source,
+        stored_swap.event.seq,
+        "swap dibatalkan".to_string(),
+        base_time(),
+        "manual".to_string(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reversal.hash_version, CURRENT_HASH_VERSION);
+    assert_eq!(current_state(&store).await.unwrap(), state_before_swap);
+}
+
+#[tokio::test]
+async fn swap_rejections_surface_typed_ledger_errors() {
+    let store = InMemoryStore::default();
+    let clock = fixed_clock();
+    let salt_source = CounterSaltSource::default();
+    record_event(
+        &store,
+        &clock,
+        &salt_source,
+        cash_draft(EventType::Deposit, 2000),
+    )
+    .await
+    .unwrap();
+    record_event(&store, &clock, &salt_source, buy_draft("ETH", 1, 1800, 0))
+        .await
+        .unwrap_or_else(|error| panic!("append_v1_event gagal: {error}"));
+
+    let cash_source = swap_draft(
+        "USDT",
+        Decimal::ONE,
+        "BTC",
+        Decimal::new(2, 2),
+        Decimal::from(100),
+        Decimal::ZERO,
+    );
+    let cash_destination = swap_draft(
+        "ETH",
+        Decimal::ONE,
+        "USDT",
+        Decimal::from(1800),
+        Decimal::from(1800),
+        Decimal::ZERO,
+    );
+    let same_asset = swap_draft(
+        "ETH",
+        Decimal::ONE,
+        "ETH",
+        Decimal::ONE,
+        Decimal::from(1800),
+        Decimal::ZERO,
+    );
+    let mut with_price = swap_draft(
+        "ETH",
+        Decimal::ONE,
+        "BTC",
+        Decimal::new(2, 2),
+        Decimal::from(1800),
+        Decimal::ZERO,
+    );
+    with_price.price_usd = Some(Decimal::from(1800));
+    let fee_equals_amount = swap_draft(
+        "ETH",
+        Decimal::ONE,
+        "BTC",
+        Decimal::new(2, 2),
+        Decimal::from(1800),
+        Decimal::from(1800),
+    );
+    let insufficient_quantity = swap_draft(
+        "ETH",
+        Decimal::from(2),
+        "BTC",
+        Decimal::new(4, 2),
+        Decimal::from(3600),
+        Decimal::ZERO,
+    );
+
+    let cases = [
+        (
+            "cash_source",
+            cash_source,
+            LedgerError::SwapCashAsset { seq: 3 },
+        ),
+        (
+            "cash_destination",
+            cash_destination,
+            LedgerError::SwapCashAsset { seq: 3 },
+        ),
+        (
+            "same_asset",
+            same_asset,
+            LedgerError::SwapSameAsset { seq: 3 },
+        ),
+        (
+            "with_price",
+            with_price,
+            LedgerError::SwapPriceNotAllowed { seq: 3 },
+        ),
+        (
+            "fee_equals_amount",
+            fee_equals_amount,
+            LedgerError::SwapFeeNotBelowAmount { seq: 3 },
+        ),
+        (
+            "insufficient_quantity",
+            insufficient_quantity,
+            LedgerError::InsufficientQuantity {
+                seq: 3,
+                event_type: EventType::Swap,
+                asset: "ETH".to_string(),
+                quantity: Decimal::from(2),
+                held_quantity: Decimal::ONE,
+            },
+        ),
+    ];
+
+    for (label, draft, expected) in cases {
+        let previewed = preview_event(&store, &clock, draft.clone()).await;
+        let recorded = record_event(&store, &clock, &salt_source, draft).await;
+        assert!(
+            matches!(&previewed, Err(AppError::Rejected(DraftRejection::Rule(error))) if *error == expected),
+            "{label}: {previewed:?}"
+        );
+        assert!(
+            matches!(&recorded, Err(AppError::Rejected(DraftRejection::Rule(error))) if *error == expected),
+            "{label}: {recorded:?}"
+        );
+    }
+    assert_eq!(store.snapshot().len(), 2);
+}
+
+#[tokio::test]
+async fn swap_admit_draft_regression_for_zero_amount_negative_zero_fee_and_symbol_symmetry() {
+    let store = InMemoryStore::default();
+    let clock = fixed_clock();
+    let salt_source = CounterSaltSource::default();
+    record_event(
+        &store,
+        &clock,
+        &salt_source,
+        cash_draft(EventType::Deposit, 2000),
+    )
+    .await
+    .unwrap();
+    record_event(&store, &clock, &salt_source, buy_draft("ETH", 1, 1800, 0))
+        .await
+        .unwrap();
+
+    let negative_zero = -Decimal::ZERO;
+    assert!(negative_zero.is_sign_negative());
+    let zero_amount_zero_fee = swap_draft(
+        "ETH",
+        Decimal::ONE,
+        "BTC",
+        Decimal::new(2, 2),
+        Decimal::ZERO,
+        Decimal::ZERO,
+    );
+    let negative_zero_fee = swap_draft(
+        "ETH",
+        Decimal::ONE,
+        "BTC",
+        Decimal::new(2, 2),
+        Decimal::from(1800),
+        negative_zero,
+    );
+    let lowercase_usdt_destination = swap_draft(
+        "ETH",
+        Decimal::ONE,
+        "usdt",
+        Decimal::from(1800),
+        Decimal::from(1800),
+        Decimal::ZERO,
+    );
+    let lowercase_same_asset = swap_draft(
+        "ETH",
+        Decimal::ONE,
+        "eth",
+        Decimal::ONE,
+        Decimal::from(1800),
+        Decimal::ZERO,
+    );
+    let lowercase_destination = swap_draft(
+        "ETH",
+        Decimal::ONE,
+        "btc",
+        Decimal::new(2, 2),
+        Decimal::from(1800),
+        Decimal::ZERO,
+    );
+    let mut buy_with_lowercase_to_asset = buy_draft("BTC", 1, 100, 0);
+    buy_with_lowercase_to_asset.to_asset = Some("btc".to_string());
+    let mut deposit_with_lowercase_to_asset = cash_draft(EventType::Deposit, 100);
+    deposit_with_lowercase_to_asset.to_asset = Some("btc".to_string());
+
+    for (label, draft) in [
+        ("zero_amount_zero_fee", zero_amount_zero_fee),
+        ("negative_zero_fee", negative_zero_fee),
+        ("lowercase_destination", lowercase_destination),
+        ("buy_with_lowercase_to_asset", buy_with_lowercase_to_asset),
+        (
+            "deposit_with_lowercase_to_asset",
+            deposit_with_lowercase_to_asset,
+        ),
+    ] {
+        let previewed = preview_event(&store, &clock, draft.clone()).await;
+        let recorded = record_event(&store, &clock, &salt_source, draft).await;
+        assert!(
+            matches!(
+                previewed,
+                Err(AppError::Rejected(DraftRejection::Rule(
+                    LedgerError::InvalidEvent { seq: 3, .. }
+                )))
+            ),
+            "{label} preview: {previewed:?}"
+        );
+        assert!(
+            matches!(
+                recorded,
+                Err(AppError::Rejected(DraftRejection::Rule(
+                    LedgerError::InvalidEvent { seq: 3, .. }
+                )))
+            ),
+            "{label} record: {recorded:?}"
+        );
+    }
+
+    for (label, draft, expected) in [
+        (
+            "lowercase_usdt_destination",
+            lowercase_usdt_destination,
+            LedgerError::SwapCashAsset { seq: 3 },
+        ),
+        (
+            "lowercase_same_asset",
+            lowercase_same_asset,
+            LedgerError::SwapSameAsset { seq: 3 },
+        ),
+    ] {
+        let previewed = preview_event(&store, &clock, draft.clone()).await;
+        let recorded = record_event(&store, &clock, &salt_source, draft).await;
+        assert!(
+            matches!(&previewed, Err(AppError::Rejected(DraftRejection::Rule(error))) if *error == expected),
+            "{label} preview: {previewed:?}"
+        );
+        assert!(
+            matches!(&recorded, Err(AppError::Rejected(DraftRejection::Rule(error))) if *error == expected),
+            "{label} record: {recorded:?}"
+        );
+    }
+
+    record_event(&store, &clock, &salt_source, buy_draft("eth", 1, 100, 0))
+        .await
+        .unwrap();
+    let lowercase_source = swap_draft(
+        "eth",
+        Decimal::ONE,
+        "BTC",
+        Decimal::new(2, 2),
+        Decimal::from(100),
+        Decimal::ZERO,
+    );
+    let previewed = preview_event(&store, &clock, lowercase_source.clone()).await;
+    let recorded = record_event(&store, &clock, &salt_source, lowercase_source).await;
+    assert!(
+        matches!(
+            previewed,
+            Err(AppError::Rejected(DraftRejection::Rule(
+                LedgerError::InvalidEvent { seq: 4, .. }
+            )))
+        ),
+        "lowercase_source preview: {previewed:?}"
+    );
+    assert!(
+        matches!(
+            recorded,
+            Err(AppError::Rejected(DraftRejection::Rule(
+                LedgerError::InvalidEvent { seq: 4, .. }
+            )))
+        ),
+        "lowercase_source record: {recorded:?}"
+    );
+    assert_eq!(store.snapshot().len(), 3);
+}
+
+async fn append_v1_event(store: &InMemoryStore, event: Event, salt: Hash) {
+    store
+        .append_with(|stored_events| {
+            let payload = canonical_payload_for_version(&event, HASH_VERSION_V1)?;
+            let leaf = leaf_hash(&salt, &payload);
+            let previous = stored_events
+                .last()
+                .map_or(GENESIS_HASH, |stored_event| stored_event.chain_hash);
+            Ok(StoredEvent {
+                event: event.clone(),
+                salt,
+                leaf_hash: leaf,
+                chain_hash: chain_hash(&previous, &leaf),
+                hash_version: HASH_VERSION_V1,
+            })
+        })
+        .await
+        .unwrap_or_else(|error| panic!("append_v1_event gagal: {error}"));
+}
+
+#[tokio::test]
+async fn verify_history_accepts_mixed_v1_and_v2_chain_and_detects_tampering() {
+    let clock = fixed_clock();
+    let salt_source = CounterSaltSource::default();
+    let v1_deposit = Event {
+        seq: 1,
+        event_type: EventType::Deposit,
+        asset: None,
+        quantity: None,
+        price_usd: None,
+        amount_usd: Decimal::from(2000),
+        fee_usd: Decimal::ZERO,
+        note: Some("setoran v1".to_string()),
+        reverses_seq: None,
+        event_id: Some(Uuid::from_u128(101)),
+        occurred_at: Some(base_time()),
+        recorded_at: Some(base_time()),
+        source: Some("manual".to_string()),
+        to_asset: None,
+        to_quantity: None,
+    };
+    let v1_buy = Event {
+        seq: 2,
+        event_type: EventType::Buy,
+        asset: Some("ETH".to_string()),
+        quantity: Some(Decimal::ONE),
+        price_usd: Some(Decimal::from(1800)),
+        amount_usd: Decimal::from(1800),
+        fee_usd: Decimal::ZERO,
+        note: Some("beli v1".to_string()),
+        reverses_seq: None,
+        event_id: Some(Uuid::from_u128(102)),
+        occurred_at: Some(base_time()),
+        recorded_at: Some(base_time()),
+        source: Some("manual".to_string()),
+        to_asset: None,
+        to_quantity: None,
+    };
+
+    let store_tamper_v1 = InMemoryStore::default();
+    let store_tamper_v2 = InMemoryStore::default();
+    for store in [&store_tamper_v1, &store_tamper_v2] {
+        append_v1_event(store, v1_deposit.clone(), [1; 32]).await;
+        append_v1_event(store, v1_buy.clone(), [2; 32]).await;
+        let v2_swap = record_event(
+            store,
+            &clock,
+            &salt_source,
+            swap_draft(
+                "ETH",
+                Decimal::ONE,
+                "BTC",
+                Decimal::new(2, 2),
+                Decimal::from(2000),
+                Decimal::from(4),
+            ),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("append_v1_event gagal: {error}"));
+        let snapshot = store.snapshot();
+        assert_eq!(snapshot[0].hash_version, HASH_VERSION_V1);
+        assert_eq!(snapshot[1].hash_version, HASH_VERSION_V1);
+        assert_eq!(snapshot[2].hash_version, HASH_VERSION_V2);
+        assert_eq!(
+            verify_history(store).await.unwrap(),
+            Some((3, v2_swap.chain_hash))
+        );
+    }
+
+    store_tamper_v1.overwrite_note(1, "v1 diubah");
+    assert!(matches!(
+        verify_history(&store_tamper_v1).await,
+        Err(AppError::Tampered { seq: 1, .. })
+    ));
+
+    store_tamper_v2.overwrite_note(3, "v2 diubah");
+    assert!(matches!(
+        verify_history(&store_tamper_v2).await,
+        Err(AppError::Tampered { seq: 3, .. })
+    ));
 }

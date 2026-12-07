@@ -84,6 +84,8 @@ fn cash_event(event_type: EventType, amount: &str, day: NaiveDate) -> EventDraft
         reverses_seq: None,
         occurred_at: noon_of(day),
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -763,4 +765,45 @@ async fn invalid_targets_are_rejected_like_settings() {
             "{target:?}: {outcome:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn backtest_loads_prices_for_asset_acquired_only_via_swap() {
+    let swap_into_swp = EventDraft {
+        event_type: EventType::Swap,
+        asset: Some("AAA".to_string()),
+        quantity: Some(decimal("10")),
+        price_usd: None,
+        amount_usd: decimal("1000"),
+        fee_usd: Decimal::ZERO,
+        note: None,
+        reverses_seq: None,
+        occurred_at: Utc.from_utc_datetime(&june(10).and_hms_opt(12, 0, 0).unwrap()),
+        source: "manual".to_string(),
+        to_asset: Some("SWP".to_string()),
+        to_quantity: Some(decimal("20")),
+    };
+    let ledger = ledger_with(vec![
+        deposit("1000", june(1)),
+        buy("AAA", "10", "100", june(1)),
+        swap_into_swp,
+    ])
+    .await;
+    let prices = InMemoryPriceStore::default();
+    seed(&prices, "AAA", "100", &[]).await;
+    seed(&prices, "SWP", "50", &[(27, Some("60"))]).await;
+
+    let backtest = run(
+        &ledger,
+        &prices,
+        &targets(&[("AAA", "1")]),
+        BacktestWindow::Days90,
+    )
+    .await;
+
+    assert_eq!(backtest.partial_days, 0);
+    assert_eq!(
+        tail(&backtest, 1),
+        &[point(june(27), Some("120"), Some("100"))]
+    );
 }

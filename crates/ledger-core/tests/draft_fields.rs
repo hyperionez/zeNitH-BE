@@ -16,6 +16,8 @@ fn cash(event_type: EventType) -> Event {
         occurred_at: None,
         recorded_at: None,
         source: None,
+        to_asset: None,
+        to_quantity: None,
     }
 }
 

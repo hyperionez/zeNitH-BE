@@ -4,7 +4,6 @@ use ledger_app::{
     ProposalBatchPage, ProposalDraft, ProposalSource, ProposalStatus, ProposalStore,
     ProposalWarning, StoredEvent,
 };
-use ledger_hash::HASH_VERSION;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
@@ -297,7 +296,7 @@ impl ProposalStore for PostgresLedgerStore {
             ));
         }
         for (proposal, stored_event) in batch.iter().zip(&events) {
-            insert_event(&mut transaction, stored_event, HASH_VERSION).await?;
+            insert_event(&mut transaction, stored_event).await?;
             let updated = sqlx::query(APPROVE_PROPOSAL)
                 .bind(proposal.id)
                 .bind(to_database_seq(stored_event.event.seq)?)

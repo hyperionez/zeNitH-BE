@@ -32,6 +32,8 @@ fn deposit() -> EventDraft {
             .single()
             .unwrap_or_else(|| panic!("tanggal dasar tidak sah")),
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 

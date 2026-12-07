@@ -78,6 +78,8 @@ fn manual(
         reverses_seq: None,
         occurred_at: start() - Duration::days(3),
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -93,6 +95,8 @@ fn buy_input(asset: &str, quantity: &str, price: &str, amount: Option<&str>) -> 
         reverses_seq: None,
         occurred_at: start() - Duration::hours(1),
         warnings: vec![ProposalWarning::fee_in_asset("BNB")],
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -108,6 +112,8 @@ fn reversal_input(target_seq: u64) -> DraftInput {
         reverses_seq: Some(target_seq),
         occurred_at: start() - Duration::hours(1),
         warnings: Vec::new(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -729,6 +735,7 @@ fn stored_after(previous: &[StoredEvent], event: Event, salt_byte: u8) -> Stored
         salt,
         leaf_hash: leaf,
         chain_hash: chain_hash(&previous_chain, &leaf),
+        hash_version: 1,
     }
 }
 
@@ -747,6 +754,8 @@ fn raw_deposit(seq: u64, amount: &str) -> Event {
         occurred_at: Some(start()),
         recorded_at: Some(start()),
         source: Some("manual".to_string()),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 

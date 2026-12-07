@@ -1,4 +1,4 @@
-use ledger_core::{replay, Event, EventType, LedgerError};
+use ledger_core::{replay, validate_swap_event, Event, EventType, LedgerError};
 use rust_decimal::Decimal;
 
 fn cash(seq: u64, event_type: EventType, amount_usd: i64) -> Event {
@@ -16,6 +16,8 @@ fn cash(seq: u64, event_type: EventType, amount_usd: i64) -> Event {
         occurred_at: None,
         recorded_at: None,
         source: None,
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -193,4 +195,327 @@ fn malformed_events_are_invalid() {
             "{event:?} -> {result:?}"
         );
     }
+}
+
+fn decimal(text: &str) -> Decimal {
+    text.parse()
+        .unwrap_or_else(|error| panic!("desimal {text} tidak valid: {error}"))
+}
+
+fn swap_event(
+    seq: u64,
+    asset: &str,
+    quantity: &str,
+    to_asset: &str,
+    to_quantity: &str,
+    amount_usd: &str,
+    fee_usd: &str,
+) -> Event {
+    Event {
+        asset: Some(asset.to_string()),
+        quantity: Some(decimal(quantity)),
+        fee_usd: decimal(fee_usd),
+        to_asset: Some(to_asset.to_string()),
+        to_quantity: Some(decimal(to_quantity)),
+        ..Event {
+            amount_usd: decimal(amount_usd),
+            ..cash(seq, EventType::Swap, 0)
+        }
+    }
+}
+
+#[test]
+fn swap_option_one_accounting_and_reversals_match_spec() {
+    let opening = [
+        cash(1, EventType::Deposit, 1000),
+        Event {
+            asset: Some("ETH".to_string()),
+            quantity: Some(Decimal::ONE),
+            price_usd: Some(Decimal::from(1000)),
+            ..cash(2, EventType::Buy, 1000)
+        },
+    ];
+
+    let with_fee = replay(&[
+        opening[0].clone(),
+        opening[1].clone(),
+        swap_event(3, "ETH", "1", "BTC", "0.01996", "1200", "2.4"),
+    ])
+    .unwrap();
+    assert_eq!(with_fee.cash, Decimal::ZERO);
+    assert_eq!(with_fee.capital, Decimal::from(1000));
+    assert_eq!(with_fee.realized_pnl, decimal("197.6"));
+    assert!(!with_fee.positions.contains_key("ETH"));
+    assert_eq!(with_fee.positions["BTC"].quantity, decimal("0.01996"));
+    assert_eq!(with_fee.positions["BTC"].cost, decimal("1197.6"));
+
+    let zero_fee = replay(&[
+        opening[0].clone(),
+        opening[1].clone(),
+        swap_event(3, "ETH", "1", "BTC", "0.01996", "1200", "0"),
+    ])
+    .unwrap();
+    assert_eq!(zero_fee.realized_pnl, Decimal::from(200));
+    assert_eq!(zero_fee.positions["BTC"].cost, Decimal::from(1200));
+
+    let partial_and_merge = replay(&[
+        cash(1, EventType::Deposit, 1000),
+        Event {
+            asset: Some("ETH".to_string()),
+            quantity: Some(decimal("0.3")),
+            price_usd: Some(Decimal::from(1000)),
+            ..cash(2, EventType::Buy, 300)
+        },
+        Event {
+            asset: Some("BTC".to_string()),
+            quantity: Some(decimal("0.004")),
+            price_usd: Some(Decimal::from(60000)),
+            fee_usd: decimal("0.12"),
+            ..cash(3, EventType::Buy, 240)
+        },
+        swap_event(4, "ETH", "0.1", "BTC", "0.0018", "108.33", "0.1"),
+    ])
+    .unwrap();
+    assert_eq!(partial_and_merge.positions["ETH"].quantity, decimal("0.2"));
+    assert_eq!(partial_and_merge.positions["ETH"].cost, Decimal::from(200));
+    assert_eq!(
+        partial_and_merge.positions["BTC"].quantity,
+        decimal("0.0058")
+    );
+    assert_eq!(partial_and_merge.positions["BTC"].cost, decimal("348.23"));
+    assert_eq!(partial_and_merge.realized_pnl, decimal("8.11"));
+
+    let chained = replay(&[
+        opening[0].clone(),
+        opening[1].clone(),
+        swap_event(3, "ETH", "1", "SOL", "10", "1100", "1"),
+        swap_event(4, "SOL", "4", "BTC", "0.01", "500", "0.5"),
+    ])
+    .unwrap();
+    let total_cost: Decimal = chained.positions.values().map(|pos| pos.cost).sum();
+    assert_eq!(
+        chained.cash + total_cost,
+        chained.capital + chained.realized_pnl
+    );
+
+    let reversed = replay(&[
+        opening[0].clone(),
+        opening[1].clone(),
+        swap_event(3, "ETH", "1", "BTC", "0.01996", "1200", "2.4"),
+        reversal(4, 3),
+    ])
+    .unwrap();
+    assert_eq!(reversed, replay(&opening).unwrap());
+
+    let impossible_reversal = replay(&[
+        opening[0].clone(),
+        opening[1].clone(),
+        swap_event(3, "ETH", "1", "BTC", "0.01996", "1200", "2.4"),
+        Event {
+            asset: Some("BTC".to_string()),
+            quantity: Some(decimal("0.01996")),
+            price_usd: Some(Decimal::from(65000)),
+            ..Event {
+                amount_usd: decimal("1297.4"),
+                ..cash(4, EventType::Sell, 0)
+            }
+        },
+        reversal(5, 3),
+    ]);
+    assert_eq!(
+        impossible_reversal,
+        Err(LedgerError::InsufficientQuantity {
+            seq: 4,
+            event_type: EventType::Sell,
+            asset: "BTC".to_string(),
+            quantity: decimal("0.01996"),
+            held_quantity: Decimal::ZERO,
+        })
+    );
+}
+
+#[test]
+fn swap_errors_report_typed_variants_and_insufficient_quantity() {
+    let opening = [
+        cash(1, EventType::Deposit, 1000),
+        Event {
+            asset: Some("ETH".to_string()),
+            quantity: Some(Decimal::ONE),
+            price_usd: Some(Decimal::from(1000)),
+            ..cash(2, EventType::Buy, 1000)
+        },
+    ];
+
+    assert_eq!(
+        replay(&[
+            opening[0].clone(),
+            opening[1].clone(),
+            swap_event(3, "ETH", "2", "BTC", "0.02", "2000", "0"),
+        ]),
+        Err(LedgerError::InsufficientQuantity {
+            seq: 3,
+            event_type: EventType::Swap,
+            asset: "ETH".to_string(),
+            quantity: Decimal::from(2),
+            held_quantity: Decimal::ONE,
+        })
+    );
+    assert_eq!(
+        replay(&[
+            opening[0].clone(),
+            opening[1].clone(),
+            swap_event(3, "USDT", "1", "BTC", "0.01", "100", "0"),
+        ]),
+        Err(LedgerError::SwapCashAsset { seq: 3 })
+    );
+    assert_eq!(
+        replay(&[
+            opening[0].clone(),
+            opening[1].clone(),
+            swap_event(3, "ETH", "1", "usdt", "1000", "1000", "0"),
+        ]),
+        Err(LedgerError::SwapCashAsset { seq: 3 })
+    );
+    assert_eq!(
+        replay(&[
+            opening[0].clone(),
+            opening[1].clone(),
+            swap_event(3, "ETH", "1", "eth", "1", "1000", "0"),
+        ]),
+        Err(LedgerError::SwapSameAsset { seq: 3 })
+    );
+    assert_eq!(
+        replay(&[
+            opening[0].clone(),
+            opening[1].clone(),
+            Event {
+                price_usd: Some(Decimal::from(1200)),
+                ..swap_event(3, "ETH", "1", "BTC", "0.01996", "1200", "0")
+            },
+        ]),
+        Err(LedgerError::SwapPriceNotAllowed { seq: 3 })
+    );
+    assert_eq!(
+        replay(&[
+            opening[0].clone(),
+            opening[1].clone(),
+            swap_event(3, "ETH", "1", "BTC", "0.01996", "1200", "1200"),
+        ]),
+        Err(LedgerError::SwapFeeNotBelowAmount { seq: 3 })
+    );
+}
+
+#[test]
+fn validate_swap_event_enforces_rule_order_positive_amount_and_non_negative_zero_fee() {
+    let cash_and_same = Event {
+        price_usd: Some(Decimal::ONE),
+        ..swap_event(4, "USDT", "1", "usdt", "1", "0", "0")
+    };
+    assert_eq!(
+        validate_swap_event(&cash_and_same),
+        Err(LedgerError::SwapCashAsset { seq: 4 })
+    );
+
+    let same_and_price = Event {
+        price_usd: Some(Decimal::ONE),
+        ..swap_event(4, "ETH", "1", "eth", "1", "0", "0")
+    };
+    assert_eq!(
+        validate_swap_event(&same_and_price),
+        Err(LedgerError::SwapSameAsset { seq: 4 })
+    );
+
+    let price_and_zero_amount = Event {
+        price_usd: Some(Decimal::ONE),
+        ..swap_event(4, "ETH", "1", "BTC", "0.02", "0", "0")
+    };
+    assert_eq!(
+        validate_swap_event(&price_and_zero_amount),
+        Err(LedgerError::SwapPriceNotAllowed { seq: 4 })
+    );
+
+    let zero_amount_and_zero_fee = swap_event(3, "ETH", "1", "BTC", "0.02", "0", "0");
+    assert!(matches!(
+        validate_swap_event(&zero_amount_and_zero_fee),
+        Err(LedgerError::InvalidEvent { seq: 3, .. })
+    ));
+
+    let zero_amount_with_fee = swap_event(3, "ETH", "1", "BTC", "0.02", "0", "5");
+    assert!(matches!(
+        validate_swap_event(&zero_amount_with_fee),
+        Err(LedgerError::InvalidEvent { seq: 3, .. })
+    ));
+
+    let negative_zero = -Decimal::ZERO;
+    assert!(negative_zero.is_sign_negative());
+
+    let negative_zero_amount = Event {
+        amount_usd: negative_zero,
+        ..swap_event(3, "ETH", "1", "BTC", "0.02", "100", "0")
+    };
+    assert!(matches!(
+        validate_swap_event(&negative_zero_amount),
+        Err(LedgerError::InvalidEvent { seq: 3, .. })
+    ));
+
+    let negative_zero_fee = Event {
+        fee_usd: negative_zero,
+        ..swap_event(3, "ETH", "1", "BTC", "0.02", "100", "0")
+    };
+    assert!(matches!(
+        validate_swap_event(&negative_zero_fee),
+        Err(LedgerError::InvalidEvent { seq: 3, .. })
+    ));
+
+    let negative_fee = swap_event(3, "ETH", "1", "BTC", "0.02", "100", "-1");
+    assert!(matches!(
+        validate_swap_event(&negative_fee),
+        Err(LedgerError::InvalidEvent { seq: 3, .. })
+    ));
+
+    let too_precise_fee = swap_event(3, "ETH", "1", "BTC", "0.02", "100", "0.000000001");
+    assert!(matches!(
+        validate_swap_event(&too_precise_fee),
+        Err(LedgerError::InvalidEvent { seq: 3, .. })
+    ));
+
+    let spaced_symbol = swap_event(3, "ETH ", "1", "BTC", "0.02", "100", "0");
+    assert!(matches!(
+        validate_swap_event(&spaced_symbol),
+        Err(LedgerError::InvalidEvent { seq: 3, .. })
+    ));
+
+    let control_symbol = swap_event(3, "ETH", "1", "BTC\u{0007}", "0.02", "100", "0");
+    assert!(matches!(
+        validate_swap_event(&control_symbol),
+        Err(LedgerError::InvalidEvent { seq: 3, .. })
+    ));
+
+    let fee_at_amount = swap_event(3, "ETH", "1", "BTC", "0.02", "100", "100");
+    assert_eq!(
+        validate_swap_event(&fee_at_amount),
+        Err(LedgerError::SwapFeeNotBelowAmount { seq: 3 })
+    );
+
+    let opening = [
+        cash(1, EventType::Deposit, 1000),
+        Event {
+            asset: Some("ETH".to_string()),
+            quantity: Some(Decimal::ONE),
+            price_usd: Some(Decimal::from(1000)),
+            ..cash(2, EventType::Buy, 1000)
+        },
+    ];
+    assert!(matches!(
+        replay(&[
+            opening[0].clone(),
+            opening[1].clone(),
+            zero_amount_and_zero_fee,
+        ]),
+        Err(LedgerError::InvalidEvent { seq: 3, .. })
+    ));
+    assert!(matches!(
+        replay(&[opening[0].clone(), opening[1].clone(), negative_zero_fee]),
+        Err(LedgerError::InvalidEvent { seq: 3, .. })
+    ));
 }

@@ -32,6 +32,8 @@ fn cash_draft(event_type: EventType, amount_usd: &str, note: Option<&str>) -> Ev
         reverses_seq: None,
         occurred_at: occurred_at(),
         source: MANUAL_SOURCE.to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -237,6 +239,8 @@ async fn stored_history_that_breaks_a_rule_is_a_ledger_error_not_a_rejection() {
         occurred_at: Some(occurred_at()),
         recorded_at: Some(occurred_at()),
         source: Some(MANUAL_SOURCE.to_string()),
+        to_asset: None,
+        to_quantity: None,
     };
     let salt = [3; 32];
     let payload =
@@ -247,6 +251,7 @@ async fn stored_history_that_breaks_a_rule_is_a_ledger_error_not_a_rejection() {
         salt,
         leaf_hash: leaf,
         chain_hash: chain_hash(&GENESIS_HASH, &leaf),
+        hash_version: 1,
     };
     store
         .append_with(move |_| Ok(sealed))

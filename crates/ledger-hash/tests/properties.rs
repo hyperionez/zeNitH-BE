@@ -73,6 +73,8 @@ fn event_strategy() -> impl Strategy<Value = Event> {
                 occurred_at: Some(timestamp(occurred_micros)),
                 recorded_at: Some(timestamp(recorded_micros)),
                 source: Some(source),
+                to_asset: None,
+                to_quantity: None,
             },
         )
 }

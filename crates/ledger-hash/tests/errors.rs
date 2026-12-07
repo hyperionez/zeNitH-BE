@@ -23,6 +23,8 @@ fn hashable_deposit() -> Event {
         occurred_at: Some(at),
         recorded_at: Some(at),
         source: Some("manual".to_string()),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 

@@ -6,8 +6,15 @@ use thiserror::Error;
 
 pub type Hash = [u8; 32];
 
-pub const HASH_VERSION: u32 = 1;
+pub const HASH_VERSION_V1: u32 = 1;
+pub const HASH_VERSION_V2: u32 = 2;
+pub const HASH_VERSION: u32 = HASH_VERSION_V1;
+pub const CURRENT_HASH_VERSION: u32 = HASH_VERSION_V2;
 pub const GENESIS_HASH: Hash = [0; 32];
+
+pub fn is_supported_hash_version(version: u32) -> bool {
+    matches!(version, HASH_VERSION_V1 | HASH_VERSION_V2)
+}
 
 const LEAF_PREFIX: u8 = 0x00;
 const NODE_PREFIX: u8 = 0x01;
@@ -34,6 +41,12 @@ pub enum HashError {
 
     #[error("index {index} di luar batch berukuran {batch_size}")]
     IndexOutOfRange { index: usize, batch_size: usize },
+
+    #[error("#{seq}: hash_version {hash_version} tidak didukung")]
+    UnsupportedVersion { seq: u64, hash_version: u32 },
+
+    #[error("#{seq}: event ini tidak bisa di-hash dengan hash_version {hash_version}")]
+    UnsupportedEventForVersion { seq: u64, hash_version: u32 },
 }
 
 #[derive(Serialize)]
@@ -50,6 +63,10 @@ struct CanonicalPayload<'a> {
     reverses_seq: Option<u64>,
     seq: u64,
     source: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to_asset: Option<Option<&'a str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to_quantity: Option<Option<String>>,
     #[serde(rename = "type")]
     event_type: EventType,
     v: u32,
@@ -93,7 +110,39 @@ fn fixed_scale_decimal(
 }
 
 pub fn canonical_payload(event: &Event) -> Result<Vec<u8>, HashError> {
+    canonical_payload_for_version(event, HASH_VERSION_V1)
+}
+
+pub fn canonical_payload_for_version(
+    event: &Event,
+    hash_version: u32,
+) -> Result<Vec<u8>, HashError> {
     let seq = event.seq;
+    if !is_supported_hash_version(hash_version) {
+        return Err(HashError::UnsupportedVersion { seq, hash_version });
+    }
+    let has_swap_shape = event.event_type == EventType::Swap
+        || event.to_asset.is_some()
+        || event.to_quantity.is_some();
+    if hash_version == HASH_VERSION_V1 && has_swap_shape {
+        return Err(HashError::UnsupportedEventForVersion { seq, hash_version });
+    }
+    let quantity_text = |field: &'static str, value: Decimal| {
+        fixed_scale_decimal(seq, field, value, QUANTITY_DECIMAL_PLACES)
+    };
+    let (to_asset, to_quantity) = if hash_version == HASH_VERSION_V2 {
+        (
+            Some(event.to_asset.as_deref()),
+            Some(
+                event
+                    .to_quantity
+                    .map(|to_quantity| quantity_text("to_quantity", to_quantity))
+                    .transpose()?,
+            ),
+        )
+    } else {
+        (None, None)
+    };
     let missing = |field: &'static str| HashError::MissingField { seq, field };
     let usd = |field: &'static str, value: Decimal| {
         fixed_scale_decimal(seq, field, value, USD_DECIMAL_PLACES)
@@ -132,14 +181,16 @@ pub fn canonical_payload(event: &Event) -> Result<Vec<u8>, HashError> {
             .transpose()?,
         quantity: event
             .quantity
-            .map(|quantity| fixed_scale_decimal(seq, "quantity", quantity, QUANTITY_DECIMAL_PLACES))
+            .map(|quantity| quantity_text("quantity", quantity))
             .transpose()?,
         recorded_at,
         reverses_seq: event.reverses_seq,
         seq,
         source,
+        to_asset,
+        to_quantity,
         event_type: event.event_type,
-        v: HASH_VERSION,
+        v: hash_version,
     };
     serde_json::to_vec(&payload).map_err(|error| HashError::PayloadEncoding {
         seq,

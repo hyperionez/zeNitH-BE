@@ -238,6 +238,8 @@ async fn refresh_categories_runs_against_postgres() {
         reverses_seq: None,
         occurred_at: at(1, 12),
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     };
     let deposit = EventDraft {
         event_type: EventType::Deposit,

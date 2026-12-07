@@ -815,6 +815,8 @@ async fn seeded_ledger(store: &impl LedgerStore) {
             reverses_seq: None,
             occurred_at: hour(day, 12),
             source: "manual".to_string(),
+            to_asset: None,
+            to_quantity: None,
         };
     for event in [
         draft(EventType::Deposit, None, None, "1000", 1),

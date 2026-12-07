@@ -114,6 +114,8 @@ fn to_draft(input: &DraftInput, stored_count: usize) -> EventDraft {
         reverses_seq: None,
         occurred_at: day(input.day_offset),
         source: "uji".to_string(),
+        to_asset: None,
+        to_quantity: None,
     };
     if event_type == EventType::Reversal {
         draft.amount_usd = Decimal::ZERO;
@@ -333,6 +335,8 @@ proptest! {
                 reverses_seq: None,
                 occurred_at: day(0),
                 source: "uji".to_string(),
+                to_asset: None,
+                to_quantity: None,
             };
             let appended = record_event(&store, &SystemClock, &OsSaltSource, deposit).await;
             assert!(

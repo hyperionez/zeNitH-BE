@@ -154,6 +154,8 @@ impl ToolName {
                                     "fee_usd": { "type": "string" },
                                     "note": { "type": "string" },
                                     "reverses_seq": { "type": "integer" },
+                                    "to_asset": { "type": "string" },
+                                    "to_quantity": { "type": "string" },
                                     "occurred_at": { "type": "string", "description": "RFC 3339 timestamp." }
                                 },
                                 "required": ["event_type", "occurred_at"]
@@ -172,7 +174,7 @@ impl ToolName {
     }
 }
 
-const EVENT_TYPE_NAMES: [&str; 11] = [
+const EVENT_TYPE_NAMES: [&str; 12] = [
     "BUY",
     "SELL",
     "DEPOSIT",
@@ -184,6 +186,7 @@ const EVENT_TYPE_NAMES: [&str; 11] = [
     "FIAT_SELL",
     "AIRDROP",
     "COIN_LOSS",
+    "SWAP",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -361,6 +364,9 @@ struct ProposeDraftArguments {
     note: Option<String>,
     reverses_seq: Option<u64>,
     occurred_at: DateTime<Utc>,
+    to_asset: Option<String>,
+    #[serde(default, deserialize_with = "decimal_string::optional")]
+    to_quantity: Option<Decimal>,
 }
 
 pub struct ToolDispatcher<'a, L, P, S, G, R, C> {
@@ -647,6 +653,9 @@ where
                     "note": event.note,
                     "reverses_seq": event.reverses_seq,
                     "reversed_by": view.reversed_by,
+                    "to_asset": event.to_asset,
+                    "to_quantity": optional_text(event.to_quantity),
+                    "hash_version": view.stored_event.hash_version,
                 })
             })
             .collect();
@@ -678,6 +687,8 @@ where
                 reverses_seq: draft.reverses_seq,
                 occurred_at: draft.occurred_at,
                 warnings: Vec::new(),
+                to_asset: draft.to_asset,
+                to_quantity: draft.to_quantity,
             })
             .collect();
         let failed = |error: AppError| ToolFailure::from_app_error(&error);

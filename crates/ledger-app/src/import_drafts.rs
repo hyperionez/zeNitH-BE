@@ -141,6 +141,8 @@ struct ColumnMap {
     fee: Option<usize>,
     fee_asset: Option<usize>,
     note: Option<usize>,
+    to_asset: Option<usize>,
+    to_quantity: Option<usize>,
     trades_only: bool,
 }
 
@@ -247,6 +249,8 @@ fn zenith_map(headers: &[String]) -> Option<ColumnMap> {
         fee: Some(column("fee_usd")?),
         fee_asset: None,
         note: Some(column("note")?),
+        to_asset: column("to_asset"),
+        to_quantity: column("to_quantity"),
         trades_only: false,
     })
 }
@@ -264,6 +268,8 @@ fn bybit_map(headers: &[String]) -> Option<ColumnMap> {
         fee: find_column(headers, &["fees", "trading fee", "fee"]),
         fee_asset: find_column(headers, &["fee currency", "fee coin"]),
         note: None,
+        to_asset: None,
+        to_quantity: None,
         trades_only: true,
     })
 }
@@ -281,6 +287,8 @@ fn binance_map(headers: &[String]) -> Option<ColumnMap> {
         fee: find_column(headers, &["fee"]),
         fee_asset: find_column(headers, &["fee coin", "fee asset"]),
         note: None,
+        to_asset: None,
+        to_quantity: None,
         trades_only: true,
     })
 }
@@ -477,7 +485,15 @@ fn parse_row(
             fail("asset", ImportRowErrorCode::InvalidSymbol);
         }
     }
+    let to_asset = cell(row, map.to_asset).map(|to_asset| {
+        let to_asset = to_asset.to_uppercase();
+        if validate_asset_symbol(&to_asset).is_err() {
+            fail("to_asset", ImportRowErrorCode::InvalidSymbol);
+        }
+        to_asset
+    });
     let base_units: Vec<String> = asset.iter().cloned().collect();
+    let to_units: Vec<String> = to_asset.iter().cloned().collect();
     let usd_units: Vec<String> = USD_QUOTES
         .iter()
         .map(|quote| (*quote).to_string())
@@ -510,6 +526,7 @@ fn parse_row(
         }
     };
     let (quantity, _) = number_cell(map.quantity, "quantity", Some(&base_units));
+    let (to_quantity, _) = number_cell(map.to_quantity, "to_quantity", Some(&to_units));
     let (price_usd, _) = number_cell(map.price, "price_usd", Some(&usd_units));
     let (amount_usd, _) = number_cell(map.amount, "amount_usd", Some(&usd_units));
     let (fee, fee_unit) = number_cell(map.fee, "fee_usd", None);
@@ -542,7 +559,23 @@ fn parse_row(
         (fee, _) => fee,
     };
     if let Some(event_type) = event_type {
-        if event_type.changes_position() {
+        if event_type == EventType::Swap {
+            if quantity.is_none() && cell(row, map.quantity).is_none() {
+                fail("quantity", ImportRowErrorCode::MissingRequiredField);
+            }
+            if to_quantity.is_none() && cell(row, map.to_quantity).is_none() {
+                fail("to_quantity", ImportRowErrorCode::MissingRequiredField);
+            }
+            if asset.is_none() {
+                fail("asset", ImportRowErrorCode::MissingRequiredField);
+            }
+            if to_asset.is_none() {
+                fail("to_asset", ImportRowErrorCode::MissingRequiredField);
+            }
+            if amount_usd.is_none() && cell(row, map.amount).is_none() {
+                fail("amount_usd", ImportRowErrorCode::MissingRequiredField);
+            }
+        } else if event_type.changes_position() {
             if quantity.is_none() && cell(row, map.quantity).is_none() {
                 fail("quantity", ImportRowErrorCode::MissingRequiredField);
             }
@@ -573,6 +606,8 @@ fn parse_row(
         reverses_seq: None,
         occurred_at,
         warnings,
+        to_asset,
+        to_quantity,
     };
     if normalize_draft(input.clone(), ProposalSource::ImportCsv).is_err() {
         return Err(vec![row_error(
@@ -682,6 +717,8 @@ fn mapped_columns(headers: &[String], text: &str) -> Option<ColumnMap> {
         fee: column("fee_usd"),
         fee_asset: column("fee_asset"),
         note: column("note"),
+        to_asset: None,
+        to_quantity: None,
         trades_only: false,
     };
     (map.asset.is_some() || map.pair.is_some()).then_some(map)
@@ -857,6 +894,8 @@ fn screenshot_input(transaction: &ScreenshotTransaction) -> Result<DraftInput, I
         reverses_seq: None,
         occurred_at,
         warnings,
+        to_asset: None,
+        to_quantity: None,
     };
     normalize_draft(input.clone(), ProposalSource::ImportScreenshot)
         .map_err(|_| ImportRowErrorCode::InvalidEvent)?;

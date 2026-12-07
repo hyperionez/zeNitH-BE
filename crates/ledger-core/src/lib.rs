@@ -10,11 +10,12 @@ mod rounding;
 mod validate;
 
 use apply::apply_event;
-pub use validate::validate_draft_fields;
 use validate::validate_event;
+pub use validate::{validate_draft_fields, validate_swap_event};
 
 pub const USD_DECIMAL_PLACES: u32 = 8;
 pub const QUANTITY_DECIMAL_PLACES: u32 = 18;
+pub const CASH_ASSET: &str = "USDT";
 
 pub fn trade_amount(quantity: Decimal, price: Decimal) -> Option<Decimal> {
     rounding::multiply_usd(quantity, price)
@@ -53,6 +54,18 @@ pub enum LedgerError {
 
     #[error("#{seq}: nilai melampaui batas desimal")]
     AmountOverflow { seq: u64 },
+
+    #[error("#{seq}: fee_usd SWAP harus lebih kecil dari amount_usd")]
+    SwapFeeNotBelowAmount { seq: u64 },
+
+    #[error("#{seq}: SWAP tidak boleh memakai USDT; pakai BUY atau SELL")]
+    SwapCashAsset { seq: u64 },
+
+    #[error("#{seq}: SWAP butuh to_asset yang berbeda dari asset")]
+    SwapSameAsset { seq: u64 },
+
+    #[error("#{seq}: SWAP tidak boleh punya price_usd")]
+    SwapPriceNotAllowed { seq: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +82,7 @@ pub enum EventType {
     FiatSell,
     Airdrop,
     CoinLoss,
+    Swap,
 }
 
 impl EventType {
@@ -81,6 +95,7 @@ impl EventType {
                 | Self::FiatSell
                 | Self::Airdrop
                 | Self::CoinLoss
+                | Self::Swap
         )
     }
 
@@ -112,6 +127,16 @@ pub struct Event {
     pub recorded_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_asset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_quantity: Option<Decimal>,
+}
+
+impl Event {
+    pub fn involved_assets(&self) -> impl Iterator<Item = &String> {
+        self.asset.iter().chain(self.to_asset.iter())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

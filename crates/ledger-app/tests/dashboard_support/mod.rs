@@ -84,6 +84,8 @@ pub fn draft(
         reverses_seq: None,
         occurred_at: at_hour(day, 12),
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 

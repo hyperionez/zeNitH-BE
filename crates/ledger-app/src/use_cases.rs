@@ -1,9 +1,12 @@
 use chrono::{DateTime, SubsecRound, Utc};
-use ledger_core::{replay, validate_draft_fields, Event, EventType, LedgerState};
-use ledger_hash::{canonical_payload, chain_hash, leaf_hash, Hash, GENESIS_HASH};
+use ledger_core::{replay, validate_draft_fields, Event, EventType, LedgerError, LedgerState};
+use ledger_hash::{
+    canonical_payload_for_version, chain_hash, leaf_hash, Hash, CURRENT_HASH_VERSION, GENESIS_HASH,
+};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
+use crate::market::validate_asset_symbol;
 use crate::{
     AppError, Clock, DraftRejection, EventDraft, EventFilter, EventPage, EventPreview, EventView,
     LedgerReader, LedgerStore, LedgerSummary, PageRequest, PositionView, SaltSource, StoredEvent,
@@ -38,6 +41,21 @@ struct AdmittedDraft {
     state_after: LedgerState,
 }
 
+fn validate_swap_symbols(event: &Event) -> Result<(), AppError> {
+    for symbol in [event.asset.as_deref(), event.to_asset.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        validate_asset_symbol(symbol).map_err(|error| {
+            rejected(LedgerError::InvalidEvent {
+                seq: event.seq,
+                reason: error.to_string(),
+            })
+        })?;
+    }
+    Ok(())
+}
+
 fn admit_draft(
     stored_events: &[StoredEvent],
     clock: &impl Clock,
@@ -63,13 +81,18 @@ fn admit_draft(
         ),
         recorded_at: Some(clock.now().trunc_subsecs(STORED_TIMESTAMP_SUBSECOND_DIGITS)),
         source: Some(draft.source),
+        to_asset: draft.to_asset,
+        to_quantity: draft.to_quantity,
     };
 
     validate_draft_fields(&event).map_err(rejected)?;
     let mut events_after_append = ledger_events(stored_events);
     events_after_append.push(event.clone());
     let state_after = replay(&events_after_append).map_err(rejected)?;
-    let payload = canonical_payload(&event).map_err(rejected)?;
+    if event.event_type == EventType::Swap {
+        validate_swap_symbols(&event)?;
+    }
+    let payload = canonical_payload_for_version(&event, CURRENT_HASH_VERSION).map_err(rejected)?;
     Ok(AdmittedDraft {
         event,
         payload,
@@ -95,6 +118,8 @@ fn reversal_draft(
         reverses_seq: Some(target_seq),
         occurred_at,
         source,
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -119,6 +144,7 @@ pub async fn record_event(
                 salt,
                 leaf_hash: event_leaf_hash,
                 chain_hash: chain_hash(&previous_chain_hash, &event_leaf_hash),
+                hash_version: CURRENT_HASH_VERSION,
             })
         })
         .await
@@ -254,7 +280,8 @@ pub(crate) fn verify_links(stored_events: &[StoredEvent]) -> Result<(), AppError
             });
         }
 
-        let payload = canonical_payload(&stored_event.event)?;
+        let payload =
+            canonical_payload_for_version(&stored_event.event, stored_event.hash_version)?;
         if leaf_hash(&stored_event.salt, &payload) != stored_event.leaf_hash {
             return Err(AppError::Tampered {
                 seq,

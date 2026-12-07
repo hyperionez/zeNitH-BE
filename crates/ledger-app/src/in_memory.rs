@@ -4,7 +4,6 @@ use std::sync::{Mutex, MutexGuard};
 
 use chrono::{DateTime, NaiveDate, Timelike, Utc};
 use ledger_core::Event;
-use ledger_hash::HASH_VERSION;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
@@ -221,7 +220,7 @@ impl LedgerExport for InMemoryLedgerStore {
             .iter()
             .map(|stored_event| ExportedEvent {
                 stored_event: stored_event.clone(),
-                hash_version: HASH_VERSION,
+                hash_version: stored_event.hash_version,
             })
             .collect())
     }
@@ -282,9 +281,8 @@ fn matches_filter(event: &Event, filter: &EventFilter) -> bool {
         filter.event_types.is_empty() || filter.event_types.contains(&event.event_type);
     let asset_matches = filter.asset.as_deref().is_none_or(|wanted| {
         event
-            .asset
-            .as_deref()
-            .is_some_and(|asset| asset.to_lowercase() == wanted.to_lowercase())
+            .involved_assets()
+            .any(|asset| asset.to_lowercase() == wanted.to_lowercase())
     });
     let from_matches = filter.occurred_from.is_none_or(|from| {
         event

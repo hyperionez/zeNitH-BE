@@ -73,7 +73,7 @@ pub async fn allocation_backtest(
         .collect();
     let assets: BTreeSet<String> = events
         .iter()
-        .filter_map(|event| event.asset.clone())
+        .flat_map(|event| event.involved_assets().cloned())
         .chain(weighted.keys().map(|asset| (*asset).to_string()))
         .collect();
     let earliest_day = first_event_day(&events)?.map_or(first_day, |day| day.min(first_day));

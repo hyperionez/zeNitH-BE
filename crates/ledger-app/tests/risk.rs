@@ -67,6 +67,8 @@ fn cash(event_type: EventType, amount: &str, occurred_at: DateTime<Utc>) -> Even
         reverses_seq: None,
         occurred_at,
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -92,6 +94,8 @@ fn trade(
         reverses_seq: None,
         occurred_at,
         source: "manual".to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -1634,4 +1638,55 @@ async fn thirty_one_closes_cover_a_thirty_day_window_and_thirty_do_not() {
             "{closes}"
         );
     }
+}
+
+#[tokio::test]
+async fn risk_report_loads_prices_for_asset_acquired_only_via_swap() {
+    let swap_into_swp = EventDraft {
+        event_type: EventType::Swap,
+        asset: Some("AAA".to_string()),
+        quantity: Some(decimal("5")),
+        price_usd: None,
+        amount_usd: decimal("500"),
+        fee_usd: Decimal::ZERO,
+        note: None,
+        reverses_seq: None,
+        occurred_at: noon(2),
+        source: "manual".to_string(),
+        to_asset: Some("SWP".to_string()),
+        to_quantity: Some(decimal("10")),
+    };
+    let ledger = ledger_with(vec![
+        cash(EventType::Deposit, "1000", noon(1)),
+        trade(EventType::Buy, "AAA", "5", "100", "0", noon(1)),
+        swap_into_swp,
+    ])
+    .await;
+    let clock = FixedClock(at(10, 15, 0, 0));
+    let prices = InMemoryPriceStore::default();
+    let first_price_day = day(9) - Duration::days(400);
+    seed_daily(&prices, "AAA", first_price_day, &wave(401, 100, 4)).await;
+    seed_daily(&prices, "SWP", first_price_day, &wave(401, 50, 3)).await;
+    seed_daily(&prices, "BTC", first_price_day, &wave(401, 50_000, 900)).await;
+
+    let report = risk_report(
+        &ledger,
+        &prices,
+        &InMemorySettingsStore::default(),
+        &clock,
+        RiskWindow::ThirtyDays,
+    )
+    .await
+    .unwrap();
+
+    let forward = report.forward.as_ref().unwrap();
+    assert!(forward.excluded_assets.is_empty(), "{forward:?}");
+    assert!(forward.assets.iter().any(|asset| asset.asset == "SWP"));
+    assert!(forward.assets.iter().all(|asset| asset.asset != "AAA"));
+    assert_eq!(report.historical.partial_days, 0);
+    assert!(
+        report.historical.metrics.is_ok(),
+        "{:?}",
+        report.historical.metrics
+    );
 }

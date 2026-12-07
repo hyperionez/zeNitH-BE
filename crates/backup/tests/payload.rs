@@ -101,6 +101,8 @@ fn draft(
             + Duration::days(day)
             + Duration::microseconds(123_456),
         source: MANUAL_SOURCE.to_string(),
+        to_asset: None,
+        to_quantity: None,
     }
 }
 
@@ -280,7 +282,9 @@ async fn edited_events_under_valid_encryption_fail_chain_verification() {
             events.remove(2);
             payload["event_count"] = 4.into();
         }),
-        Box::new(|payload| payload["events"][1]["hash_version"] = 2.into()),
+        Box::new(|payload| payload["events"][1]["hash_version"] = 1.into()),
+        Box::new(|payload| payload["events"][1]["hash_version"] = 3.into()),
+        Box::new(|payload| payload["events"][1]["hash_version"] = 0.into()),
     ];
     for (index, edit) in edits.iter().enumerate() {
         let mut payload = original.clone();
@@ -363,7 +367,19 @@ async fn create_backup_refuses_a_tampered_ledger() {
     assert!(matches!(error, BackupError::ChainBroken(_)), "{error:?}");
 
     let mut events = seeded_ledger().await.export_events().await.unwrap();
-    events[0].hash_version = 2;
+    events[0].hash_version = 1;
+    let error = create_backup(
+        &FixedExport(events),
+        &InMemorySettingsStore::default(),
+        &clock(),
+        &passphrase(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, BackupError::ChainBroken(_)), "{error:?}");
+
+    let mut events = seeded_ledger().await.export_events().await.unwrap();
+    events[0].hash_version = 3;
     let error = create_backup(
         &FixedExport(events),
         &InMemorySettingsStore::default(),
