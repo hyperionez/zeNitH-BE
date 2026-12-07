@@ -1,10 +1,12 @@
 mod assistant_support;
 
-use assistant_support::{decimal, Portfolio};
+use assistant_support::{decimal, CounterSalt, Portfolio};
 use ledger_app::{
-    load_settings, LedgerStore, ProposalSource, ProposalStatus, ProposalStore, ToolCapabilities,
-    ToolFailureKind, ToolName,
+    approve_proposal_batch, load_settings, LedgerStore, ProposalSource, ProposalStatus,
+    ProposalStore, ToolCapabilities, ToolFailureKind, ToolName,
 };
+use ledger_core::EventType;
+use ledger_hash::CURRENT_HASH_VERSION;
 use serde_json::{json, Value};
 
 fn text<'a>(value: &'a Value, field: &str) -> &'a str {
@@ -427,4 +429,80 @@ async fn propose_events_stores_nothing_when_the_ledger_is_tampered() {
         "{proposed:?}"
     );
     assert_eq!(portfolio.ledger.count_pending_batches().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn swap_is_accepted_by_propose_events_and_exposed_by_get_events() {
+    let portfolio = Portfolio::seeded().await;
+    let dispatcher = portfolio.dispatcher(ToolCapabilities::full(), ProposalSource::Mcp);
+
+    let outcome = dispatcher
+        .dispatch(
+            "propose_events",
+            &json!({
+                "rationale": "rotate part of ABC into ETH",
+                "drafts": [{
+                    "event_type": "SWAP",
+                    "asset": "ABC",
+                    "quantity": "1",
+                    "to_asset": "ETH",
+                    "to_quantity": "0.1",
+                    "amount_usd": "250",
+                    "fee_usd": "1",
+                    "occurred_at": "2026-07-10T12:00:00Z"
+                }]
+            }),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.content["status"], "PENDING");
+    assert_eq!(outcome.content["preview_ok"], true);
+    let batch_id = outcome.created_batch_id.unwrap();
+    let batch = portfolio.ledger.load_batch(batch_id).await.unwrap();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].draft.event_type, EventType::Swap);
+    assert_eq!(batch[0].draft.to_asset.as_deref(), Some("ETH"));
+    assert_eq!(batch[0].draft.to_quantity, Some(decimal("0.1")));
+
+    approve_proposal_batch(
+        &portfolio.ledger,
+        &portfolio.clock,
+        &CounterSalt::default(),
+        batch_id,
+    )
+    .await
+    .unwrap();
+
+    let by_type = dispatcher
+        .dispatch("get_events", &json!({ "event_types": ["SWAP"] }))
+        .await
+        .unwrap()
+        .content;
+    assert_eq!(by_type["total"], 1);
+    let swap_item = &by_type["items"][0];
+    assert_eq!(swap_item["type"], "SWAP");
+    assert_eq!(swap_item["asset"], "ABC");
+    assert_eq!(text(swap_item, "quantity"), "1");
+    assert_eq!(swap_item["to_asset"], "ETH");
+    assert_eq!(text(swap_item, "to_quantity"), "0.1");
+    assert_eq!(swap_item["hash_version"], CURRENT_HASH_VERSION);
+
+    let by_to_asset = dispatcher
+        .dispatch("get_events", &json!({ "asset": "eth" }))
+        .await
+        .unwrap()
+        .content;
+    assert_eq!(by_to_asset["total"], 1);
+    assert_eq!(by_to_asset["items"][0]["seq"], swap_item["seq"]);
+
+    let buys = dispatcher
+        .dispatch("get_events", &json!({ "event_types": ["BUY"] }))
+        .await
+        .unwrap()
+        .content;
+    let buy_item = &buys["items"][0];
+    assert!(buy_item["to_asset"].is_null());
+    assert!(buy_item["to_quantity"].is_null());
+    assert_eq!(buy_item["hash_version"], CURRENT_HASH_VERSION);
 }
