@@ -83,7 +83,7 @@ pub(super) async fn ledger_history(
     let assets: BTreeSet<String> = projection
         .events
         .iter()
-        .filter_map(|event| event.asset.clone())
+        .flat_map(|event| event.involved_assets().cloned())
         .chain(extra_assets.iter().cloned())
         .collect();
     let closes = match first_day {
