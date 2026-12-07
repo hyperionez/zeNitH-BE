@@ -667,3 +667,68 @@ async fn an_extreme_beta_falls_back_to_one_and_every_shock_stays_bounded() {
     assert_near(aaa, 0.1);
     assert_reconciles(replay, report.priced_value);
 }
+
+#[tokio::test]
+async fn intraday_swap_cash_flows_cancel_without_creating_false_24h_pnl() {
+    let intraday_swap = EventDraft {
+        event_type: EventType::Swap,
+        asset: Some("AAA".to_string()),
+        quantity: Some(decimal("5")),
+        price_usd: None,
+        amount_usd: decimal("550"),
+        fee_usd: decimal("5"),
+        note: None,
+        reverses_seq: None,
+        occurred_at: at_hour(june(28), 9),
+        source: "manual".to_string(),
+        to_asset: Some("BBB".to_string()),
+        to_quantity: Some(decimal("10")),
+    };
+    let ledger = ledger_with(vec![
+        deposit("2000", june(1)),
+        buy("AAA", "10", "100", june(1)),
+        intraday_swap,
+    ])
+    .await;
+    let prices = InMemoryPriceStore::default();
+    seed_hourly(
+        &prices,
+        "AAA",
+        &[
+            (at_hour(june(27), 11), "100"),
+            (at_hour(june(28), 11), "110"),
+        ],
+    )
+    .await;
+    seed_hourly(
+        &prices,
+        "BBB",
+        &[
+            (at_hour(june(27), 11), "54.5"),
+            (at_hour(june(28), 11), "54.5"),
+        ],
+    )
+    .await;
+    let settings = settings_with("BTC", &[], &[]).await;
+
+    let stats = asset_market_stats(&ledger, &prices, &settings, &clock())
+        .await
+        .unwrap();
+    let overview = performance_overview(&ledger, &prices, &settings, &clock())
+        .await
+        .unwrap();
+
+    let aaa = stats_of(&stats, "AAA");
+    assert_eq!(aaa.pnl_24h_usd, Some(decimal("95")));
+    let bbb = stats_of(&stats, "BBB");
+    assert_eq!(bbb.pnl_24h_usd, Some(Decimal::ZERO));
+    let day = overview
+        .periods
+        .iter()
+        .find(|period| period.period == PerformancePeriod::Day)
+        .unwrap();
+    let price_pnl = day.change_usd.clone().unwrap() - day.net_flow_usd.clone().unwrap();
+    let pnl_sum: Decimal = stats.iter().filter_map(|row| row.pnl_24h_usd).sum();
+    assert_eq!(price_pnl, decimal("95"));
+    assert_eq!(pnl_sum, price_pnl);
+}
