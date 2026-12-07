@@ -708,3 +708,68 @@ async fn screenshots_beyond_the_item_cap_are_cut_with_an_ambiguity_warning() {
     );
     assert!(batch.items[1..].iter().all(|item| item.warnings.is_empty()));
 }
+
+#[tokio::test]
+async fn zenith_csv_imports_swap_with_optional_columns_and_rejects_swap_without_them() {
+    let csv_with_swap =
+        "occurred_at,type,asset,quantity,price_usd,amount_usd,fee_usd,note,to_asset,to_quantity\n\
+2026-07-01T09:00:00Z,DEPOSIT,,,,1000,,modal,,\n\
+2026-07-02T10:00:00Z,swap,eth,1,,2000,4,tukar ke btc,btc,0.02\n\
+2026-07-03T11:00:00Z,BUY,abc,2,10,20,0,beli biasa,,\n";
+
+    for preset in [CsvPreset::Auto, CsvPreset::Zenith] {
+        let portfolio = Portfolio::seeded().await;
+        let batch = import_csv(
+            &portfolio.ledger,
+            &portfolio.clock,
+            csv_with_swap.as_bytes(),
+            preset,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(batch.item_count, 3);
+        let swap = &batch.items[1].draft;
+        assert_eq!(swap.event_type, EventType::Swap);
+        assert_eq!(swap.asset.as_deref(), Some("ETH"));
+        assert_eq!(swap.quantity, Some(decimal("1")));
+        assert_eq!(swap.price_usd, None);
+        assert_eq!(swap.amount_usd, decimal("2000"));
+        assert_eq!(swap.fee_usd, decimal("4"));
+        assert_eq!(swap.to_asset.as_deref(), Some("BTC"));
+        assert_eq!(swap.to_quantity, Some(decimal("0.02")));
+        assert_eq!(batch.items[2].draft.to_asset, None);
+        assert_eq!(batch.items[2].draft.to_quantity, None);
+    }
+
+    let legacy_csv_with_swap =
+        "occurred_at,type,asset,quantity,price_usd,amount_usd,fee_usd,note\n\
+2026-07-02T10:00:00Z,SWAP,ETH,1,,2000,4,tanpa kolom tujuan\n";
+    let portfolio = Portfolio::seeded().await;
+    let rejected = failure(
+        import_csv(
+            &portfolio.ledger,
+            &portfolio.clock,
+            legacy_csv_with_swap.as_bytes(),
+            CsvPreset::Auto,
+        )
+        .await,
+    );
+    assert_eq!(rejected.code, ImportErrorCode::CsvRowValidationFailed);
+    assert_eq!(
+        rejected.row_errors,
+        vec![
+            ImportRowError {
+                row: 2,
+                column: Some("to_quantity".to_string()),
+                code: ImportRowErrorCode::MissingRequiredField,
+            },
+            ImportRowError {
+                row: 2,
+                column: Some("to_asset".to_string()),
+                code: ImportRowErrorCode::MissingRequiredField,
+            },
+        ]
+    );
+    assert_eq!(pending_batches(&portfolio).await, 0);
+}
