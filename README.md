@@ -58,9 +58,10 @@ Average cost, USDT = kas. Posisi menyimpan `(quantity, cost)`, bukan harga rata-
 | FIAT_SELL | | − (amount − fee) | − qty, − cost dilepas | + amount − cost dilepas − fee |
 | AIRDROP | | | + qty, + amount | + amount |
 | COIN_LOSS | | | − qty, − cost dilepas | − cost dilepas |
+| SWAP | | | − qty `asset`, − cost dilepas; + `to_quantity` `to_asset`, + (amount − fee) | + amount − cost dilepas − fee |
 | REVERSAL | event sasarannya dianggap tidak pernah terjadi | | | |
 
-`amount = quantity × price_usd` untuk semua event yang menyentuh posisi. Cost dilepas = `cost × qty_keluar / qty_pegang`; melepas semuanya mengambil seluruh cost. Invariant yang selalu berlaku secara eksak:
+`amount = quantity × price_usd` untuk semua event yang menyentuh posisi, kecuali SWAP. SWAP menukar koin ke koin pada nilai pasar `amount` (tanpa `price_usd`), dengan `0 ≤ fee < amount`; `asset` dan `to_asset` harus berbeda dan bukan USDT (USDT ↔ koin tetap BUY/SELL). Cost dilepas = `cost × qty_keluar / qty_pegang`; melepas semuanya mengambil seluruh cost. Invariant yang selalu berlaku secara eksak:
 
 ```
 kas + jumlah cost posisi = modal disetor + realized PnL
@@ -83,6 +84,14 @@ node         = keccak256(0x01 || left || right)
 - `head_hash` sebuah batch = `chain_hash` pada `seq` terakhir batch itu.
 
 Test vector di `spec/test-vectors/stream0-v1.json` wajib dihasilkan byte-per-byte sama oleh setiap implementasi (Rust, Python, TypeScript, Solidity).
+
+## Hashing v2
+
+Event baru dicatat dengan `hash_version = 2`; event lama tetap `hash_version = 1` dan tidak pernah di-hash ulang. Setiap baris diverifikasi dengan versinya sendiri, dan rantai v1 → v2 bersambung tanpa reset.
+
+- Payload v2 sama dengan v1 ditambah `to_asset` dan `to_quantity` (18 desimal), jadi 16 key terurut, dengan `"v": 2`. Event selain SWAP menulis keduanya `null`.
+- v1 menolak SWAP dan event yang punya `to_asset`/`to_quantity`; versi selain 1 dan 2 ditolak.
+- Test vector `spec/test-vectors/stream0-v2.json` memuat rantai v2 murni dan rantai campuran v1 → v2.
 
 ## Verifikasi
 
@@ -111,7 +120,7 @@ bins/
   ledger-price-purge/ hapus harga per jam yang salah untuk satu aset dan rentang
 infra/               compose, roles.sql (sekali), grants.sql (ulang setelah tiap migration)
 spec/
-  fixtures/          kasus replay (ledger-v1, ledger-v2) dari oracle Python
+  fixtures/          kasus replay (ledger-v1, ledger-v2, ledger-v3) dari oracle Python
   test-vectors/      test vector hashing
   VERSION            versi kontrak data
 ```
