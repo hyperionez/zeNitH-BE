@@ -1,0 +1,620 @@
+{
+  "stream": 0,
+  "hash_version": 2,
+  "genesis": "0x0000000000000000000000000000000000000000000000000000000000000000",
+  "chains": [
+    {
+      "name": "v2-murni",
+      "records": [
+        {
+          "hash_version": 2,
+          "event": {
+            "amount_usd": "5000.00000000",
+            "asset": null,
+            "event_id": "00000000-0000-0000-0000-000000000001",
+            "fee_usd": "0.00000000",
+            "note": null,
+            "occurred_at": "2026-01-03T03:04:05.678902Z",
+            "price_usd": null,
+            "quantity": null,
+            "recorded_at": "2026-01-03T03:05:35.678902Z",
+            "reverses_seq": null,
+            "seq": 1,
+            "source": "manual",
+            "to_asset": null,
+            "to_quantity": null,
+            "type": "DEPOSIT",
+            "v": 2
+          },
+          "salt": "0x5f87a6008a222d95afb956fd905279c6292ddb44d4af887d15b6164f518b9152",
+          "payload": "{\"amount_usd\":\"5000.00000000\",\"asset\":null,\"event_id\":\"00000000-0000-0000-0000-000000000001\",\"fee_usd\":\"0.00000000\",\"note\":null,\"occurred_at\":\"2026-01-03T03:04:05.678902Z\",\"price_usd\":null,\"quantity\":null,\"recorded_at\":\"2026-01-03T03:05:35.678902Z\",\"reverses_seq\":null,\"seq\":1,\"source\":\"manual\",\"to_asset\":null,\"to_quantity\":null,\"type\":\"DEPOSIT\",\"v\":2}",
+          "leaf_hash": "0x8f01b285881fb5a3d2ab9e330469388b6ae354d23c6cf895ad76830d0fcdb781",
+          "chain_hash": "0xf0785645d983c7065be1cbd162192c4f261f49afcff7bb7e512161700ffacf8f"
+        },
+        {
+          "hash_version": 2,
+          "event": {
+            "amount_usd": "1524.15787532",
+            "asset": "AAA",
+            "event_id": "00000000-0000-0000-0000-000000000002",
+            "fee_usd": "0.10000000",
+            "note": null,
+            "occurred_at": "2026-01-04T03:04:05.678903Z",
+            "price_usd": "12345.67890123",
+            "quantity": "0.123456789012345678",
+            "recorded_at": "2026-01-04T03:05:35.678903Z",
+            "reverses_seq": null,
+            "seq": 2,
+            "source": "bybit",
+            "to_asset": null,
+            "to_quantity": null,
+            "type": "BUY",
+            "v": 2
+          },
+          "salt": "0x88ac66a8a965e82a0e7a4a4e4c527e9faa314296c930fd91fd95769b0459bade",
+          "payload": "{\"amount_usd\":\"1524.15787532\",\"asset\":\"AAA\",\"event_id\":\"00000000-0000-0000-0000-000000000002\",\"fee_usd\":\"0.10000000\",\"note\":null,\"occurred_at\":\"2026-01-04T03:04:05.678903Z\",\"price_usd\":\"12345.67890123\",\"quantity\":\"0.123456789012345678\",\"recorded_at\":\"2026-01-04T03:05:35.678903Z\",\"reverses_seq\":null,\"seq\":2,\"source\":\"bybit\",\"to_asset\":null,\"to_quantity\":null,\"type\":\"BUY\",\"v\":2}",
+          "leaf_hash": "0x9fa7d85ad88ffd0eec82180a1130c3f3936ed41e4e13d05af009e12984f452e0",
+          "chain_hash": "0xd507e722ecdb940c7e4d2a917caadb6285cdcb1f312b19ef05ad3483a333bcce"
+        },
+        {
+          "hash_version": 2,
+          "event": {
+            "amount_usd": "1300.00000000",
+            "asset": "AAA",
+            "event_id": "00000000-0000-0000-0000-000000000003",
+            "fee_usd": "2.60000000",
+            "note": "konversi \"uji\" \\ jalur C:\\x\nbaris kedua\t— 牛来 é",
+            "occurred_at": "2026-01-05T03:04:05.678904Z",
+            "price_usd": null,
+            "quantity": "0.100000000000000000",
+            "recorded_at": "2026-01-05T03:05:35.678904Z",
+            "reverses_seq": null,
+            "seq": 3,
+            "source": "bybit",
+            "to_asset": "牛来",
+            "to_quantity": "1234.500000000000000000",
+            "type": "SWAP",
+            "v": 2
+          },
+          "salt": "0xd5239498a06629c0374bc274e46cc5dd7e8ba422b97522613041b49b4f0c5091",
+          "payload": "{\"amount_usd\":\"1300.00000000\",\"asset\":\"AAA\",\"event_id\":\"00000000-0000-0000-0000-000000000003\",\"fee_usd\":\"2.60000000\",\"note\":\"konversi \\\"uji\\\" \\\\ jalur C:\\\\x\\nbaris kedua\\t— 牛来 é\",\"occurred_at\":\"2026-01-05T03:04:05.678904Z\",\"price_usd\":null,\"quantity\":\"0.100000000000000000\",\"recorded_at\":\"2026-01-05T03:05:35.678904Z\",\"reverses_seq\":null,\"seq\":3,\"source\":\"bybit\",\"to_asset\":\"牛来\",\"to_quantity\":\"1234.500000000000000000\",\"type\":\"SWAP\",\"v\":2}",
+          "leaf_hash": "0x2c050a084ed955da8e51e11d829dc875dea9a7150937ea019e90b7fb720670c5",
+          "chain_hash": "0xac333da9a8263f34205ec14a1c44bd78c537088a2b3e077c00629b89d42dfe80"
+        },
+        {
+          "hash_version": 2,
+          "event": {
+            "amount_usd": "1250.00000000",
+            "asset": "牛来",
+            "event_id": "00000000-0000-0000-0000-000000000004",
+            "fee_usd": "0.00000000",
+            "note": null,
+            "occurred_at": "2026-01-06T03:04:05.678905Z",
+            "price_usd": null,
+            "quantity": "1234.500000000000000000",
+            "recorded_at": "2026-01-06T03:05:35.678905Z",
+            "reverses_seq": null,
+            "seq": 4,
+            "source": "manual",
+            "to_asset": "BBB",
+            "to_quantity": "0.500000000000000000",
+            "type": "SWAP",
+            "v": 2
+          },
+          "salt": "0x8f07fac92ad1997ed40118a3c78a8c88fd8c8c0c4ee5a9c3903b48ce0fdfd302",
+          "payload": "{\"amount_usd\":\"1250.00000000\",\"asset\":\"牛来\",\"event_id\":\"00000000-0000-0000-0000-000000000004\",\"fee_usd\":\"0.00000000\",\"note\":null,\"occurred_at\":\"2026-01-06T03:04:05.678905Z\",\"price_usd\":null,\"quantity\":\"1234.500000000000000000\",\"recorded_at\":\"2026-01-06T03:05:35.678905Z\",\"reverses_seq\":null,\"seq\":4,\"source\":\"manual\",\"to_asset\":\"BBB\",\"to_quantity\":\"0.500000000000000000\",\"type\":\"SWAP\",\"v\":2}",
+          "leaf_hash": "0x29c3fa412715d8084e69ca3055e0362e36193f6c98657f68322db26cd1523780",
+          "chain_hash": "0x8f57815785a4f8bc7d1584aead0fef232d4558edb55d5cc9d4733a5e82a3b38b"
+        },
+        {
+          "hash_version": 2,
+          "event": {
+            "amount_usd": "0.00000000",
+            "asset": null,
+            "event_id": "00000000-0000-0000-0000-000000000005",
+            "fee_usd": "0.00000000",
+            "note": "salah input",
+            "occurred_at": "2026-01-07T03:04:05.678906Z",
+            "price_usd": null,
+            "quantity": null,
+            "recorded_at": "2026-01-07T03:05:35.678906Z",
+            "reverses_seq": 4,
+            "seq": 5,
+            "source": "manual",
+            "to_asset": null,
+            "to_quantity": null,
+            "type": "REVERSAL",
+            "v": 2
+          },
+          "salt": "0x600720a122045eef5eaacd8f173c6ee371653049a6e935f523bfb8f235127f3f",
+          "payload": "{\"amount_usd\":\"0.00000000\",\"asset\":null,\"event_id\":\"00000000-0000-0000-0000-000000000005\",\"fee_usd\":\"0.00000000\",\"note\":\"salah input\",\"occurred_at\":\"2026-01-07T03:04:05.678906Z\",\"price_usd\":null,\"quantity\":null,\"recorded_at\":\"2026-01-07T03:05:35.678906Z\",\"reverses_seq\":4,\"seq\":5,\"source\":\"manual\",\"to_asset\":null,\"to_quantity\":null,\"type\":\"REVERSAL\",\"v\":2}",
+          "leaf_hash": "0xce99e9ac93285325a510c6de8ca95afe001db79360ee60506a89d7fc1c6cef42",
+          "chain_hash": "0x79e3113372a044490d3c64c33d554720c4c1f403aee3b94a8fc07ab553bcc5e1"
+        }
+      ],
+      "batches": [
+        {
+          "from_seq": 1,
+          "to_seq": 1,
+          "merkle_root": "0x8f01b285881fb5a3d2ab9e330469388b6ae354d23c6cf895ad76830d0fcdb781",
+          "head_hash": "0xf0785645d983c7065be1cbd162192c4f261f49afcff7bb7e512161700ffacf8f",
+          "proofs": [
+            {
+              "index": 0,
+              "proof": [],
+              "sibling_on_left": 0
+            }
+          ]
+        },
+        {
+          "from_seq": 1,
+          "to_seq": 2,
+          "merkle_root": "0x82d8546a66d5b63029345f7a6c0a77d2ccaff51cb187da84ce12fbef2b500f15",
+          "head_hash": "0xd507e722ecdb940c7e4d2a917caadb6285cdcb1f312b19ef05ad3483a333bcce",
+          "proofs": [
+            {
+              "index": 0,
+              "proof": [
+                "0x9fa7d85ad88ffd0eec82180a1130c3f3936ed41e4e13d05af009e12984f452e0"
+              ],
+              "sibling_on_left": 0
+            },
+            {
+              "index": 1,
+              "proof": [
+                "0x8f01b285881fb5a3d2ab9e330469388b6ae354d23c6cf895ad76830d0fcdb781"
+              ],
+              "sibling_on_left": 1
+            }
+          ]
+        },
+        {
+          "from_seq": 1,
+          "to_seq": 3,
+          "merkle_root": "0x3c4a37edf321fbea12effd636b2f1696833fbf66182fe87f9c31e149b937b851",
+          "head_hash": "0xac333da9a8263f34205ec14a1c44bd78c537088a2b3e077c00629b89d42dfe80",
+          "proofs": [
+            {
+              "index": 0,
+              "proof": [
+                "0x9fa7d85ad88ffd0eec82180a1130c3f3936ed41e4e13d05af009e12984f452e0",
+                "0x2c050a084ed955da8e51e11d829dc875dea9a7150937ea019e90b7fb720670c5"
+              ],
+              "sibling_on_left": 0
+            },
+            {
+              "index": 1,
+              "proof": [
+                "0x8f01b285881fb5a3d2ab9e330469388b6ae354d23c6cf895ad76830d0fcdb781",
+                "0x2c050a084ed955da8e51e11d829dc875dea9a7150937ea019e90b7fb720670c5"
+              ],
+              "sibling_on_left": 1
+            },
+            {
+              "index": 2,
+              "proof": [
+                "0x82d8546a66d5b63029345f7a6c0a77d2ccaff51cb187da84ce12fbef2b500f15"
+              ],
+              "sibling_on_left": 1
+            }
+          ]
+        },
+        {
+          "from_seq": 1,
+          "to_seq": 5,
+          "merkle_root": "0x12dbacb51afdf54b383d508a70d1c808802e6ac5f9a61f237b651f1169102297",
+          "head_hash": "0x79e3113372a044490d3c64c33d554720c4c1f403aee3b94a8fc07ab553bcc5e1",
+          "proofs": [
+            {
+              "index": 0,
+              "proof": [
+                "0x9fa7d85ad88ffd0eec82180a1130c3f3936ed41e4e13d05af009e12984f452e0",
+                "0x9d507849e1f0cb213ed9be5e385ce4bf39c2f9133f54d7a394131983322fa4a0",
+                "0xce99e9ac93285325a510c6de8ca95afe001db79360ee60506a89d7fc1c6cef42"
+              ],
+              "sibling_on_left": 0
+            },
+            {
+              "index": 1,
+              "proof": [
+                "0x8f01b285881fb5a3d2ab9e330469388b6ae354d23c6cf895ad76830d0fcdb781",
+                "0x9d507849e1f0cb213ed9be5e385ce4bf39c2f9133f54d7a394131983322fa4a0",
+                "0xce99e9ac93285325a510c6de8ca95afe001db79360ee60506a89d7fc1c6cef42"
+              ],
+              "sibling_on_left": 1
+            },
+            {
+              "index": 2,
+              "proof": [
+                "0x29c3fa412715d8084e69ca3055e0362e36193f6c98657f68322db26cd1523780",
+                "0x82d8546a66d5b63029345f7a6c0a77d2ccaff51cb187da84ce12fbef2b500f15",
+                "0xce99e9ac93285325a510c6de8ca95afe001db79360ee60506a89d7fc1c6cef42"
+              ],
+              "sibling_on_left": 2
+            },
+            {
+              "index": 3,
+              "proof": [
+                "0x2c050a084ed955da8e51e11d829dc875dea9a7150937ea019e90b7fb720670c5",
+                "0x82d8546a66d5b63029345f7a6c0a77d2ccaff51cb187da84ce12fbef2b500f15",
+                "0xce99e9ac93285325a510c6de8ca95afe001db79360ee60506a89d7fc1c6cef42"
+              ],
+              "sibling_on_left": 3
+            },
+            {
+              "index": 4,
+              "proof": [
+                "0x6ff482c78ad7a9eb2430faac22ebc19744cc5ef55b3499db72343e48d8c10eb0"
+              ],
+              "sibling_on_left": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "campuran-v1-v2",
+      "records": [
+        {
+          "hash_version": 1,
+          "event": {
+            "amount_usd": "5000.00000000",
+            "asset": null,
+            "event_id": "00000000-0000-0000-0000-000000000001",
+            "fee_usd": "0.00000000",
+            "note": null,
+            "occurred_at": "2026-01-03T03:04:05.678902Z",
+            "price_usd": null,
+            "quantity": null,
+            "recorded_at": "2026-01-03T03:05:35.678902Z",
+            "reverses_seq": null,
+            "seq": 1,
+            "source": "manual",
+            "type": "DEPOSIT",
+            "v": 1
+          },
+          "salt": "0x73f6a6ccf7393e7a4018955d6d54c6f3290ecfeaa989d5c102ed5261ab1cd720",
+          "payload": "{\"amount_usd\":\"5000.00000000\",\"asset\":null,\"event_id\":\"00000000-0000-0000-0000-000000000001\",\"fee_usd\":\"0.00000000\",\"note\":null,\"occurred_at\":\"2026-01-03T03:04:05.678902Z\",\"price_usd\":null,\"quantity\":null,\"recorded_at\":\"2026-01-03T03:05:35.678902Z\",\"reverses_seq\":null,\"seq\":1,\"source\":\"manual\",\"type\":\"DEPOSIT\",\"v\":1}",
+          "leaf_hash": "0x98f2fe5b2b68799b20dc5b18e572b511b3c630c99a7620e445572940640855e3",
+          "chain_hash": "0x680eb689f0615c2b2247e650c4b89043581b383dd65da8ead4792ca9532f9c9a"
+        },
+        {
+          "hash_version": 1,
+          "event": {
+            "amount_usd": "1524.15787532",
+            "asset": "AAA",
+            "event_id": "00000000-0000-0000-0000-000000000002",
+            "fee_usd": "0.10000000",
+            "note": null,
+            "occurred_at": "2026-01-04T03:04:05.678903Z",
+            "price_usd": "12345.67890123",
+            "quantity": "0.123456789012345678",
+            "recorded_at": "2026-01-04T03:05:35.678903Z",
+            "reverses_seq": null,
+            "seq": 2,
+            "source": "bybit",
+            "type": "BUY",
+            "v": 1
+          },
+          "salt": "0x51e7420b6af05573f3a56206fa36f40fd149d05d8c950685d398d39ecbcbcfba",
+          "payload": "{\"amount_usd\":\"1524.15787532\",\"asset\":\"AAA\",\"event_id\":\"00000000-0000-0000-0000-000000000002\",\"fee_usd\":\"0.10000000\",\"note\":null,\"occurred_at\":\"2026-01-04T03:04:05.678903Z\",\"price_usd\":\"12345.67890123\",\"quantity\":\"0.123456789012345678\",\"recorded_at\":\"2026-01-04T03:05:35.678903Z\",\"reverses_seq\":null,\"seq\":2,\"source\":\"bybit\",\"type\":\"BUY\",\"v\":1}",
+          "leaf_hash": "0x1b341e5a9bb692b829571e0022afb0a8a4b80841b799ecdf15c15429cb5f71c2",
+          "chain_hash": "0x0965f56e5e3479bf9db1303c2534451dec1cedee1539ec8c3108d70a2edf3a1d"
+        },
+        {
+          "hash_version": 1,
+          "event": {
+            "amount_usd": "1.50000000",
+            "asset": null,
+            "event_id": "00000000-0000-0000-0000-000000000003",
+            "fee_usd": "0.00000000",
+            "note": "fee \"tersembunyi\" \\ jalur C:\\x\nbaris kedua\t— 牛来 é",
+            "occurred_at": "2026-01-05T03:04:05.678904Z",
+            "price_usd": null,
+            "quantity": null,
+            "recorded_at": "2026-01-05T03:05:35.678904Z",
+            "reverses_seq": null,
+            "seq": 3,
+            "source": "manual",
+            "type": "LOSS",
+            "v": 1
+          },
+          "salt": "0xccc51635f7de88a3f6154b5a967ac3d202cbd5f13b1adac8c4f95153bb90ce42",
+          "payload": "{\"amount_usd\":\"1.50000000\",\"asset\":null,\"event_id\":\"00000000-0000-0000-0000-000000000003\",\"fee_usd\":\"0.00000000\",\"note\":\"fee \\\"tersembunyi\\\" \\\\ jalur C:\\\\x\\nbaris kedua\\t— 牛来 é\",\"occurred_at\":\"2026-01-05T03:04:05.678904Z\",\"price_usd\":null,\"quantity\":null,\"recorded_at\":\"2026-01-05T03:05:35.678904Z\",\"reverses_seq\":null,\"seq\":3,\"source\":\"manual\",\"type\":\"LOSS\",\"v\":1}",
+          "leaf_hash": "0xb719e8819634465e92a5840ff81b048cfb8bb0db9bacb0feeaf309668fa3552e",
+          "chain_hash": "0x476566fb1e1d1e07d672ce38a0301ae57e1b5e8c3f6778e5c42fbfcea24041b6"
+        },
+        {
+          "hash_version": 1,
+          "event": {
+            "amount_usd": "1300.00000000",
+            "asset": "AAA",
+            "event_id": "00000000-0000-0000-0000-000000000004",
+            "fee_usd": "0.00000000",
+            "note": null,
+            "occurred_at": "2026-01-06T03:04:05.678905Z",
+            "price_usd": "13000.00000000",
+            "quantity": "0.100000000000000000",
+            "recorded_at": "2026-01-06T03:05:35.678905Z",
+            "reverses_seq": null,
+            "seq": 4,
+            "source": "import:fills.csv",
+            "type": "SELL",
+            "v": 1
+          },
+          "salt": "0xa49fcf9b443d718e82852472a7ea24af6dc49b9794d9148907fac3b9a49ed460",
+          "payload": "{\"amount_usd\":\"1300.00000000\",\"asset\":\"AAA\",\"event_id\":\"00000000-0000-0000-0000-000000000004\",\"fee_usd\":\"0.00000000\",\"note\":null,\"occurred_at\":\"2026-01-06T03:04:05.678905Z\",\"price_usd\":\"13000.00000000\",\"quantity\":\"0.100000000000000000\",\"recorded_at\":\"2026-01-06T03:05:35.678905Z\",\"reverses_seq\":null,\"seq\":4,\"source\":\"import:fills.csv\",\"type\":\"SELL\",\"v\":1}",
+          "leaf_hash": "0x6ebd77b25d63892a241a5a36941b9ba8181ba396bc0016f76efbff7f0c0f872f",
+          "chain_hash": "0x1b5922220ff7160650c1d3518a9416466394eaf6ae2ccf5fcbad24e9a48af571"
+        },
+        {
+          "hash_version": 1,
+          "event": {
+            "amount_usd": "0.00000000",
+            "asset": null,
+            "event_id": "00000000-0000-0000-0000-000000000005",
+            "fee_usd": "0.00000000",
+            "note": "salah input",
+            "occurred_at": "2026-01-07T03:04:05.678906Z",
+            "price_usd": null,
+            "quantity": null,
+            "recorded_at": "2026-01-07T03:05:35.678906Z",
+            "reverses_seq": 3,
+            "seq": 5,
+            "source": "manual",
+            "type": "REVERSAL",
+            "v": 1
+          },
+          "salt": "0xf9f7560955b974923b820ec8c7ce373307024574b285a0deab930adaa1fc174c",
+          "payload": "{\"amount_usd\":\"0.00000000\",\"asset\":null,\"event_id\":\"00000000-0000-0000-0000-000000000005\",\"fee_usd\":\"0.00000000\",\"note\":\"salah input\",\"occurred_at\":\"2026-01-07T03:04:05.678906Z\",\"price_usd\":null,\"quantity\":null,\"recorded_at\":\"2026-01-07T03:05:35.678906Z\",\"reverses_seq\":3,\"seq\":5,\"source\":\"manual\",\"type\":\"REVERSAL\",\"v\":1}",
+          "leaf_hash": "0x3418202af419d6637a654f3d57a049b7b1061d57328a36b8cccdd1208f603843",
+          "chain_hash": "0x436cad66dc971db79a997966aa8661fe928f4aa4bb4755aca371dcf7f01d0cb5"
+        },
+        {
+          "hash_version": 2,
+          "event": {
+            "amount_usd": "250.00000000",
+            "asset": null,
+            "event_id": "00000000-0000-0000-0000-000000000006",
+            "fee_usd": "0.00000000",
+            "note": null,
+            "occurred_at": "2026-01-08T03:04:05.678907Z",
+            "price_usd": null,
+            "quantity": null,
+            "recorded_at": "2026-01-08T03:05:35.678907Z",
+            "reverses_seq": null,
+            "seq": 6,
+            "source": "manual",
+            "to_asset": null,
+            "to_quantity": null,
+            "type": "DEPOSIT",
+            "v": 2
+          },
+          "salt": "0x419646edc6b6c767f01f323b05b556e8bb0f7e727cd08057e3939cf0637e5ac0",
+          "payload": "{\"amount_usd\":\"250.00000000\",\"asset\":null,\"event_id\":\"00000000-0000-0000-0000-000000000006\",\"fee_usd\":\"0.00000000\",\"note\":null,\"occurred_at\":\"2026-01-08T03:04:05.678907Z\",\"price_usd\":null,\"quantity\":null,\"recorded_at\":\"2026-01-08T03:05:35.678907Z\",\"reverses_seq\":null,\"seq\":6,\"source\":\"manual\",\"to_asset\":null,\"to_quantity\":null,\"type\":\"DEPOSIT\",\"v\":2}",
+          "leaf_hash": "0xa1fc7ee67e61f5e9620b85a6f6e8d42923cccc31c613ad078bd59757432cd5fa",
+          "chain_hash": "0x10240c8f138b1f323e466afa865c21ab1a0280dedf00302d5732a36042ab33c4"
+        },
+        {
+          "hash_version": 2,
+          "event": {
+            "amount_usd": "100.00000000",
+            "asset": "BBB",
+            "event_id": "00000000-0000-0000-0000-000000000007",
+            "fee_usd": "0.25000000",
+            "note": null,
+            "occurred_at": "2026-01-09T03:04:05.678908Z",
+            "price_usd": "50.00000000",
+            "quantity": "2.000000000000000000",
+            "recorded_at": "2026-01-09T03:05:35.678908Z",
+            "reverses_seq": null,
+            "seq": 7,
+            "source": "bybit",
+            "to_asset": null,
+            "to_quantity": null,
+            "type": "BUY",
+            "v": 2
+          },
+          "salt": "0x8a4cd6fcf6b665360d8fe168b3a513099dc463ae3606ab68f0ccb24a26c1a92f",
+          "payload": "{\"amount_usd\":\"100.00000000\",\"asset\":\"BBB\",\"event_id\":\"00000000-0000-0000-0000-000000000007\",\"fee_usd\":\"0.25000000\",\"note\":null,\"occurred_at\":\"2026-01-09T03:04:05.678908Z\",\"price_usd\":\"50.00000000\",\"quantity\":\"2.000000000000000000\",\"recorded_at\":\"2026-01-09T03:05:35.678908Z\",\"reverses_seq\":null,\"seq\":7,\"source\":\"bybit\",\"to_asset\":null,\"to_quantity\":null,\"type\":\"BUY\",\"v\":2}",
+          "leaf_hash": "0xb59f77b8a5c1935586b742c366260e97787e9cfd85eed844f5b6235865385e0c",
+          "chain_hash": "0xb45b4f501d5b841732adec63bca0734d8b0e1a6f585c47f28bc3919eb403d022"
+        },
+        {
+          "hash_version": 2,
+          "event": {
+            "amount_usd": "300.00000000",
+            "asset": "AAA",
+            "event_id": "00000000-0000-0000-0000-000000000008",
+            "fee_usd": "0.30000000",
+            "note": "konversi \"uji\" \\ jalur C:\\x\nbaris kedua\t— 牛来 é",
+            "occurred_at": "2026-01-10T03:04:05.678909Z",
+            "price_usd": null,
+            "quantity": "0.023456789012345678",
+            "recorded_at": "2026-01-10T03:05:35.678909Z",
+            "reverses_seq": null,
+            "seq": 8,
+            "source": "bybit",
+            "to_asset": "牛来",
+            "to_quantity": "100.000000000000000000",
+            "type": "SWAP",
+            "v": 2
+          },
+          "salt": "0xe62402d9afe9bb71fa98e0c3e911c16773a2432636968b9dd8c34e90a060df64",
+          "payload": "{\"amount_usd\":\"300.00000000\",\"asset\":\"AAA\",\"event_id\":\"00000000-0000-0000-0000-000000000008\",\"fee_usd\":\"0.30000000\",\"note\":\"konversi \\\"uji\\\" \\\\ jalur C:\\\\x\\nbaris kedua\\t— 牛来 é\",\"occurred_at\":\"2026-01-10T03:04:05.678909Z\",\"price_usd\":null,\"quantity\":\"0.023456789012345678\",\"recorded_at\":\"2026-01-10T03:05:35.678909Z\",\"reverses_seq\":null,\"seq\":8,\"source\":\"bybit\",\"to_asset\":\"牛来\",\"to_quantity\":\"100.000000000000000000\",\"type\":\"SWAP\",\"v\":2}",
+          "leaf_hash": "0x6e36ae586ae2376bfae250a11416f1c200eede4f6d4a45faa28ab7fcdc5e4f41",
+          "chain_hash": "0x9f2d87b164815786597fde342573041e6f62f1e75e7fae1fe457c65617c70d75"
+        },
+        {
+          "hash_version": 2,
+          "event": {
+            "amount_usd": "55.00000000",
+            "asset": "BBB",
+            "event_id": "00000000-0000-0000-0000-000000000009",
+            "fee_usd": "0.00000000",
+            "note": null,
+            "occurred_at": "2026-01-11T03:04:05.678910Z",
+            "price_usd": null,
+            "quantity": "1.000000000000000000",
+            "recorded_at": "2026-01-11T03:05:35.678910Z",
+            "reverses_seq": null,
+            "seq": 9,
+            "source": "import:convert.csv",
+            "to_asset": "AAA",
+            "to_quantity": "0.010000000000000000",
+            "type": "SWAP",
+            "v": 2
+          },
+          "salt": "0x2d5eaa2bb372d87cbac51b520b77af0d67244284830cb77587a85fa748506768",
+          "payload": "{\"amount_usd\":\"55.00000000\",\"asset\":\"BBB\",\"event_id\":\"00000000-0000-0000-0000-000000000009\",\"fee_usd\":\"0.00000000\",\"note\":null,\"occurred_at\":\"2026-01-11T03:04:05.678910Z\",\"price_usd\":null,\"quantity\":\"1.000000000000000000\",\"recorded_at\":\"2026-01-11T03:05:35.678910Z\",\"reverses_seq\":null,\"seq\":9,\"source\":\"import:convert.csv\",\"to_asset\":\"AAA\",\"to_quantity\":\"0.010000000000000000\",\"type\":\"SWAP\",\"v\":2}",
+          "leaf_hash": "0xf4793fa5fb30b61c19933917349fe9035c25fabdbc5f6cfb1306f48291f4ee22",
+          "chain_hash": "0xd0aa63a64ae7f6ecc29fcf1c9182337476971619377a105663bd1e930e5a9bde"
+        },
+        {
+          "hash_version": 2,
+          "event": {
+            "amount_usd": "0.00000000",
+            "asset": null,
+            "event_id": "00000000-0000-0000-0000-00000000000a",
+            "fee_usd": "0.00000000",
+            "note": "salah input",
+            "occurred_at": "2026-01-12T03:04:05.678911Z",
+            "price_usd": null,
+            "quantity": null,
+            "recorded_at": "2026-01-12T03:05:35.678911Z",
+            "reverses_seq": 9,
+            "seq": 10,
+            "source": "manual",
+            "to_asset": null,
+            "to_quantity": null,
+            "type": "REVERSAL",
+            "v": 2
+          },
+          "salt": "0x5672ae9b2475403aba33a2d76e99636ea0c642f0ff3ba075ed7a36969616874e",
+          "payload": "{\"amount_usd\":\"0.00000000\",\"asset\":null,\"event_id\":\"00000000-0000-0000-0000-00000000000a\",\"fee_usd\":\"0.00000000\",\"note\":\"salah input\",\"occurred_at\":\"2026-01-12T03:04:05.678911Z\",\"price_usd\":null,\"quantity\":null,\"recorded_at\":\"2026-01-12T03:05:35.678911Z\",\"reverses_seq\":9,\"seq\":10,\"source\":\"manual\",\"to_asset\":null,\"to_quantity\":null,\"type\":\"REVERSAL\",\"v\":2}",
+          "leaf_hash": "0xe91b8fe7926d0d0790e528e7ec29449bcc3140e1a807626104d4052807df6fe4",
+          "chain_hash": "0x1b96cf92ffcbcebdfd980a0a59dfb5c0c319682010e0d41464849a7397bd124f"
+        }
+      ],
+      "batches": [
+        {
+          "from_seq": 4,
+          "to_seq": 4,
+          "merkle_root": "0x6ebd77b25d63892a241a5a36941b9ba8181ba396bc0016f76efbff7f0c0f872f",
+          "head_hash": "0x1b5922220ff7160650c1d3518a9416466394eaf6ae2ccf5fcbad24e9a48af571",
+          "proofs": [
+            {
+              "index": 0,
+              "proof": [],
+              "sibling_on_left": 0
+            }
+          ]
+        },
+        {
+          "from_seq": 4,
+          "to_seq": 5,
+          "merkle_root": "0x8e2de02b61b29e16ada71838fffd75cee79567a5366e0d1c804bf5b42f620e5a",
+          "head_hash": "0x436cad66dc971db79a997966aa8661fe928f4aa4bb4755aca371dcf7f01d0cb5",
+          "proofs": [
+            {
+              "index": 0,
+              "proof": [
+                "0x3418202af419d6637a654f3d57a049b7b1061d57328a36b8cccdd1208f603843"
+              ],
+              "sibling_on_left": 0
+            },
+            {
+              "index": 1,
+              "proof": [
+                "0x6ebd77b25d63892a241a5a36941b9ba8181ba396bc0016f76efbff7f0c0f872f"
+              ],
+              "sibling_on_left": 1
+            }
+          ]
+        },
+        {
+          "from_seq": 4,
+          "to_seq": 6,
+          "merkle_root": "0xcae8028c7656a484eb302e3eab6787501766f72c75976af499e65379003f9f5e",
+          "head_hash": "0x10240c8f138b1f323e466afa865c21ab1a0280dedf00302d5732a36042ab33c4",
+          "proofs": [
+            {
+              "index": 0,
+              "proof": [
+                "0x3418202af419d6637a654f3d57a049b7b1061d57328a36b8cccdd1208f603843",
+                "0xa1fc7ee67e61f5e9620b85a6f6e8d42923cccc31c613ad078bd59757432cd5fa"
+              ],
+              "sibling_on_left": 0
+            },
+            {
+              "index": 1,
+              "proof": [
+                "0x6ebd77b25d63892a241a5a36941b9ba8181ba396bc0016f76efbff7f0c0f872f",
+                "0xa1fc7ee67e61f5e9620b85a6f6e8d42923cccc31c613ad078bd59757432cd5fa"
+              ],
+              "sibling_on_left": 1
+            },
+            {
+              "index": 2,
+              "proof": [
+                "0x8e2de02b61b29e16ada71838fffd75cee79567a5366e0d1c804bf5b42f620e5a"
+              ],
+              "sibling_on_left": 1
+            }
+          ]
+        },
+        {
+          "from_seq": 4,
+          "to_seq": 8,
+          "merkle_root": "0xecf5290261582bc714739a9a53c28a480681c2292d7a0472efbc4b41897c1673",
+          "head_hash": "0x9f2d87b164815786597fde342573041e6f62f1e75e7fae1fe457c65617c70d75",
+          "proofs": [
+            {
+              "index": 0,
+              "proof": [
+                "0x3418202af419d6637a654f3d57a049b7b1061d57328a36b8cccdd1208f603843",
+                "0xa6e32857afd632d7fe29242596b4e0645f9ca0417da2ed4ec32aee30a7dfbb52",
+                "0x6e36ae586ae2376bfae250a11416f1c200eede4f6d4a45faa28ab7fcdc5e4f41"
+              ],
+              "sibling_on_left": 0
+            },
+            {
+              "index": 1,
+              "proof": [
+                "0x6ebd77b25d63892a241a5a36941b9ba8181ba396bc0016f76efbff7f0c0f872f",
+                "0xa6e32857afd632d7fe29242596b4e0645f9ca0417da2ed4ec32aee30a7dfbb52",
+                "0x6e36ae586ae2376bfae250a11416f1c200eede4f6d4a45faa28ab7fcdc5e4f41"
+              ],
+              "sibling_on_left": 1
+            },
+            {
+              "index": 2,
+              "proof": [
+                "0xb59f77b8a5c1935586b742c366260e97787e9cfd85eed844f5b6235865385e0c",
+                "0x8e2de02b61b29e16ada71838fffd75cee79567a5366e0d1c804bf5b42f620e5a",
+                "0x6e36ae586ae2376bfae250a11416f1c200eede4f6d4a45faa28ab7fcdc5e4f41"
+              ],
+              "sibling_on_left": 2
+            },
+            {
+              "index": 3,
+              "proof": [
+                "0xa1fc7ee67e61f5e9620b85a6f6e8d42923cccc31c613ad078bd59757432cd5fa",
+                "0x8e2de02b61b29e16ada71838fffd75cee79567a5366e0d1c804bf5b42f620e5a",
+                "0x6e36ae586ae2376bfae250a11416f1c200eede4f6d4a45faa28ab7fcdc5e4f41"
+              ],
+              "sibling_on_left": 3
+            },
+            {
+              "index": 4,
+              "proof": [
+                "0xa734b5045538ee16e26c90a096af46716fc3d304ab932c8135f278d83459c49b"
+              ],
+              "sibling_on_left": 1
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
