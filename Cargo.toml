@@ -10,6 +10,7 @@ members = [
     "crates/adapter-news",
     "crates/backup",
     "crates/adapter-gemini",
+    "crates/adapter-exchanges",
     "bins/ledger-import",
     "bins/ledger-migrate",
     "bins/ledger-restore",
@@ -28,7 +29,7 @@ publish = false
 [workspace.dependencies]
 rust_decimal = { version = "1.36", features = ["serde-with-str"] }
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = "1.0.157"
 thiserror = "2.0"
 uuid = { version = "1.11", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
@@ -47,6 +48,8 @@ rpassword = "7.5.5"
 tempfile = "3.27.0"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate", "rust_decimal", "chrono", "uuid"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+hmac = "0.13"
+sha2 = "0.11"
 analytics = { path = "crates/analytics" }
 ledger-core = { path = "crates/ledger-core" }
 ledger-hash = { path = "crates/ledger-hash" }
