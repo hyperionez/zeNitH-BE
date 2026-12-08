@@ -16,6 +16,8 @@ mod canonical;
 mod categories;
 mod cost_basis;
 mod coverage;
+mod exchange;
+mod exchange_csv;
 mod exposure;
 mod import_drafts;
 mod in_memory;
@@ -26,6 +28,7 @@ mod performance;
 mod proposals;
 mod query;
 mod rebalance;
+mod reconcile;
 mod risk;
 mod simulate;
 mod system;
@@ -51,6 +54,20 @@ pub use categories::{
 };
 pub use cost_basis::{cost_basis_history, CostBasisPoint, SwapRole};
 pub use coverage::{price_coverage, AssetCoverage};
+pub use exchange::{
+    sanitize_raw, sync_exchange, validate_fill, AccountScope, ExchangeApiKeyInfo,
+    ExchangeClientError, ExchangeErrorKind, ExchangeFill, ExchangeFillStore, ExchangeId,
+    ExchangeSource, ExchangeSyncBatch, ExchangeSyncCursor, ExchangeSyncReport, FillKind,
+    IngestChannel, NoSyncProgress, ReconciliationResolution, ReconciliationResolutionStore,
+    ReconciliationRevision, ResolutionStatus, SyncProgress, SyncProgressSink, SyncStream,
+    TradeSide, WalletBalanceSnapshot, KEY_EXPIRES_SOON_DAYS, MAX_BALANCE_SNAPSHOT_BYTES,
+    MAX_EXCHANGE_RETRY_WAIT, MAX_EXTERNAL_ID_CHARS, MAX_FILL_ASSET_CHARS, MAX_FILL_ID_CHARS,
+    MAX_FILL_RAW_BYTES, MAX_SYNC_CURSOR_CHARS, MAX_SYNC_FUTURE_SKEW, MAX_SYNC_RANGE_DAYS,
+};
+pub use exchange_csv::{
+    import_exchange_statement_csv, parse_statement_csv, ParsedStatement, StatementCsvPreset,
+    StatementImportReport, MAX_STATEMENT_CSV_BYTES, MAX_STATEMENT_CSV_ROWS,
+};
 pub use exposure::{
     asset_correlations, asset_market_stats, stress_test, AssetMarketStats, AssetShock,
     CorrelationReport, ShockMethod, StressReport, StressResult, StressScenario,
@@ -66,7 +83,7 @@ pub use import_drafts::{
 };
 pub use in_memory::{
     InMemoryCategoryStore, InMemoryLedgerStore, InMemoryLlmStore, InMemoryPriceStore,
-    InMemorySettingsStore,
+    InMemoryReconciliationStore, InMemorySettingsStore,
 };
 pub use llm::{
     check_llm_privacy, clear_llm_cache, llm_telemetry, CachedAnswer, DatabaseClass, FinishReason,
@@ -113,6 +130,15 @@ pub use query::{
 };
 pub use rebalance::{
     rebalance_plan, RebalanceLeg, RebalancePlan, RebalanceSkip, REBALANCE_QUANTITY_DECIMAL_PLACES,
+};
+pub use reconcile::{
+    count_open_reconciliation_findings, draft_proposals_from_findings, finding_fingerprint,
+    finding_json, reconciliation_diff, reconciliation_diff_json, resolve_reconciliation_finding,
+    unresolve_reconciliation_finding, validate_fingerprint, ExchangeFindingValues, FindingKind,
+    LedgerFindingValues, ReconciliationCoverage, ReconciliationDiff, ReconciliationFinding,
+    ReconciliationQuery, ReconciliationSummary, WalletDelta, DEFAULT_RECONCILE_LIMIT,
+    DEFAULT_RECONCILE_TOOL_LIMIT, FINGERPRINT_HEX_CHARS, MAX_RECONCILE_LIMIT,
+    MAX_RECONCILIATION_PROPOSAL_FINDINGS, MAX_RESOLUTION_NOTE_CHARS,
 };
 pub use risk::{
     asset_daily_returns, first_event_day, risk_report, AnalyticsReturns, BenchmarkMetrics,
@@ -238,6 +264,9 @@ pub enum AppError {
 
     #[error("{0}")]
     Import(ImportFailure),
+
+    #[error("exchange gagal: {0}")]
+    Exchange(ExchangeClientError),
 }
 
 pub trait Clock: Send + Sync {

@@ -10,6 +10,11 @@ use uuid::Uuid;
 use crate::categories::{
     AssetCategory, CategoryOrigin, CategoryStore, FetchedCategory, StoredCategory,
 };
+use crate::exchange::{
+    merged_cursor, ExchangeFill, ExchangeFillStore, ExchangeId, ExchangeSyncCursor,
+    ReconciliationResolution, ReconciliationResolutionStore, ReconciliationRevision,
+    WalletBalanceSnapshot,
+};
 use crate::llm::{CachedAnswer, LlmCacheStore, LlmCall, LlmCallStatus, LlmCallStore, LlmTelemetry};
 use crate::market::{
     validate_asset_symbol, HourRange, HourlyClose, PriceInterval, PricePoint, PriceStore, Settings,
@@ -78,6 +83,18 @@ impl ProposalStore for InMemoryLedgerStore {
             })
         }) {
             return Err(AppError::Store("usulan duplikat".to_string()));
+        }
+        let conflict = stored.iter().find(|existing| {
+            existing.status == ProposalStatus::Pending
+                && existing.reconciliation_fingerprint.is_some()
+                && proposals.iter().any(|proposal| {
+                    proposal.reconciliation_fingerprint == existing.reconciliation_fingerprint
+                })
+        });
+        if let Some(existing) = conflict {
+            return Err(AppError::ProposalConflict {
+                id: existing.batch_id,
+            });
         }
         stored.extend_from_slice(proposals);
         Ok(())
@@ -559,5 +576,151 @@ impl LlmCacheStore for InMemoryLlmStore {
         let cleared = u64::try_from(cache.len()).unwrap_or(u64::MAX);
         cache.clear();
         Ok(cleared)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct InMemoryReconciliationStore {
+    fills: Mutex<Vec<ExchangeFill>>,
+    cursors: Mutex<Vec<ExchangeSyncCursor>>,
+    snapshots: Mutex<Vec<WalletBalanceSnapshot>>,
+    resolutions: Mutex<BTreeMap<String, ReconciliationResolution>>,
+}
+
+impl ExchangeFillStore for InMemoryReconciliationStore {
+    async fn insert_fills(&self, fills: &[ExchangeFill]) -> Result<u64, AppError> {
+        let mut stored = self.fills.lock().map_err(poisoned)?;
+        let mut inserted = 0u64;
+        for fill in fills {
+            if stored.iter().any(|existing| existing.id == fill.id) {
+                continue;
+            }
+            stored.push(fill.clone());
+            inserted += 1;
+        }
+        Ok(inserted)
+    }
+
+    async fn load_fills(
+        &self,
+        exchange: Option<ExchangeId>,
+        from: Option<DateTime<Utc>>,
+        to: Option<DateTime<Utc>>,
+    ) -> Result<Vec<ExchangeFill>, AppError> {
+        let stored = self.fills.lock().map_err(poisoned)?;
+        let mut fills: Vec<ExchangeFill> = stored
+            .iter()
+            .filter(|fill| exchange.is_none_or(|wanted| fill.exchange == wanted))
+            .filter(|fill| from.is_none_or(|from| fill.occurred_at >= from))
+            .filter(|fill| to.is_none_or(|to| fill.occurred_at <= to))
+            .cloned()
+            .collect();
+        fills.sort_by(|left, right| {
+            (left.occurred_at, &left.id).cmp(&(right.occurred_at, &right.id))
+        });
+        Ok(fills)
+    }
+
+    async fn upsert_sync_cursor(&self, cursor: &ExchangeSyncCursor) -> Result<(), AppError> {
+        let mut cursors = self.cursors.lock().map_err(poisoned)?;
+        match cursors.iter_mut().find(|existing| {
+            existing.exchange == cursor.exchange && existing.stream == cursor.stream
+        }) {
+            Some(existing) => *existing = merged_cursor(Some(existing), cursor),
+            None => cursors.push(cursor.clone()),
+        }
+        Ok(())
+    }
+
+    async fn load_sync_cursors(
+        &self,
+        exchange: Option<ExchangeId>,
+    ) -> Result<Vec<ExchangeSyncCursor>, AppError> {
+        let cursors = self.cursors.lock().map_err(poisoned)?;
+        let mut found: Vec<ExchangeSyncCursor> = cursors
+            .iter()
+            .filter(|cursor| exchange.is_none_or(|wanted| cursor.exchange == wanted))
+            .cloned()
+            .collect();
+        found.sort_by_key(|cursor| (cursor.exchange, cursor.stream.as_code()));
+        Ok(found)
+    }
+
+    async fn save_balance_snapshot(
+        &self,
+        snapshot: &WalletBalanceSnapshot,
+    ) -> Result<(), AppError> {
+        let mut snapshots = self.snapshots.lock().map_err(poisoned)?;
+        if snapshots.iter().any(|existing| existing.id == snapshot.id) {
+            return Err(AppError::Store("snapshot saldo sudah ada".to_string()));
+        }
+        snapshots.push(snapshot.clone());
+        Ok(())
+    }
+
+    async fn latest_balance_snapshots(
+        &self,
+        exchange: Option<ExchangeId>,
+    ) -> Result<Vec<WalletBalanceSnapshot>, AppError> {
+        let snapshots = self.snapshots.lock().map_err(poisoned)?;
+        let mut latest: BTreeMap<(ExchangeId, &'static str), WalletBalanceSnapshot> =
+            BTreeMap::new();
+        for snapshot in snapshots
+            .iter()
+            .filter(|snapshot| exchange.is_none_or(|wanted| snapshot.exchange == wanted))
+        {
+            let key = (snapshot.exchange, snapshot.account_scope.as_code());
+            let newer = latest.get(&key).is_none_or(|current| {
+                (snapshot.captured_at, snapshot.id) > (current.captured_at, current.id)
+            });
+            if newer {
+                latest.insert(key, snapshot.clone());
+            }
+        }
+        Ok(latest.into_values().collect())
+    }
+
+    async fn reconciliation_revision(&self) -> Result<ReconciliationRevision, AppError> {
+        let fills = self.fills.lock().map_err(poisoned)?;
+        let snapshots = self.snapshots.lock().map_err(poisoned)?;
+        let resolutions = self.resolutions.lock().map_err(poisoned)?;
+        Ok(ReconciliationRevision {
+            fill_count: u64::try_from(fills.len()).unwrap_or(u64::MAX),
+            latest_fill_imported_at: fills.iter().map(|fill| fill.imported_at).max(),
+            latest_snapshot_at: snapshots.iter().map(|snapshot| snapshot.captured_at).max(),
+            resolution_count: u64::try_from(resolutions.len()).unwrap_or(u64::MAX),
+            latest_resolution_updated_at: resolutions
+                .values()
+                .map(|resolution| resolution.updated_at)
+                .max(),
+        })
+    }
+}
+
+impl ReconciliationResolutionStore for InMemoryReconciliationStore {
+    async fn load_resolutions(
+        &self,
+    ) -> Result<BTreeMap<String, ReconciliationResolution>, AppError> {
+        Ok(self.resolutions.lock().map_err(poisoned)?.clone())
+    }
+
+    async fn upsert_resolution(
+        &self,
+        resolution: &ReconciliationResolution,
+    ) -> Result<(), AppError> {
+        self.resolutions
+            .lock()
+            .map_err(poisoned)?
+            .insert(resolution.finding_fingerprint.clone(), resolution.clone());
+        Ok(())
+    }
+
+    async fn delete_resolution(&self, finding_fingerprint: &str) -> Result<bool, AppError> {
+        Ok(self
+            .resolutions
+            .lock()
+            .map_err(poisoned)?
+            .remove(finding_fingerprint)
+            .is_some())
     }
 }
