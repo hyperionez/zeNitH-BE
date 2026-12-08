@@ -17,6 +17,7 @@ use sqlx::{PgConnection, Row};
 mod demo;
 mod llm;
 mod proposals;
+mod reconciliation;
 
 static MIGRATOR: Migrator = sqlx::migrate!();
 
