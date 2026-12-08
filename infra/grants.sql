@@ -14,3 +14,7 @@ GRANT SELECT, INSERT, UPDATE (category, source, fetched_at, attempted_at) ON TAB
 GRANT SELECT, INSERT, UPDATE (draft, warnings, status, resulting_seq, decided_at, updated_at) ON TABLE proposals TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE llm_cache TO :"runtime_role";
 GRANT SELECT, INSERT ON TABLE llm_calls TO :"runtime_role";
+GRANT SELECT, INSERT ON TABLE exchange_fills TO :"runtime_role";
+GRANT SELECT, INSERT, UPDATE ON TABLE exchange_sync_cursors TO :"runtime_role";
+GRANT SELECT, INSERT ON TABLE exchange_balance_snapshots TO :"runtime_role";
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE reconciliation_resolutions TO :"runtime_role";
