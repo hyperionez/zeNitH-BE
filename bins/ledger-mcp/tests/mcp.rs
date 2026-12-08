@@ -7,9 +7,10 @@ use adapter_postgres::PostgresLedgerStore;
 use chrono::{TimeZone, Utc};
 use common::{connect_as_runtime_role, TestDatabase};
 use ledger_app::{
-    record_event, CachedLedgerStore, EventDraft, InMemoryCategoryStore, InMemoryLedgerStore,
-    InMemoryPriceStore, InMemorySettingsStore, OsSaltSource, ProposalSource, SystemClock,
-    ToolCapabilities, ToolDispatcher,
+    record_event, AccountScope, CachedLedgerStore, EventDraft, ExchangeFill, ExchangeFillStore,
+    ExchangeId, FillKind, InMemoryCategoryStore, InMemoryLedgerStore, InMemoryPriceStore,
+    InMemoryReconciliationStore, InMemorySettingsStore, IngestChannel, OsSaltSource,
+    ProposalSource, SystemClock, ToolCapabilities, ToolDispatcher, TradeSide,
 };
 use ledger_core::EventType;
 use ledger_mcp::{
@@ -28,6 +29,7 @@ struct Memory {
     prices: InMemoryPriceStore,
     settings: InMemorySettingsStore,
     categories: InMemoryCategoryStore,
+    reconciliation: InMemoryReconciliationStore,
 }
 
 impl Memory {
@@ -37,6 +39,7 @@ impl Memory {
             prices: InMemoryPriceStore::default(),
             settings: InMemorySettingsStore::default(),
             categories: InMemoryCategoryStore::default(),
+            reconciliation: InMemoryReconciliationStore::default(),
         }
     }
 
@@ -48,6 +51,7 @@ impl Memory {
             categories: &self.categories,
             proposals: &self.ledger,
             clock: &SystemClock,
+            reconciliation: &self.reconciliation,
             capabilities,
             proposal_source: ProposalSource::Mcp,
         };
@@ -55,8 +59,8 @@ impl Memory {
     }
 }
 
-async fn run_raw<L, P, S, G, R, C>(
-    dispatcher: &ToolDispatcher<'_, L, P, S, G, R, C>,
+async fn run_raw<L, P, S, G, R, C, X>(
+    dispatcher: &ToolDispatcher<'_, L, P, S, G, R, C, X>,
     input: &[u8],
 ) -> Vec<Value>
 where
@@ -66,6 +70,7 @@ where
     G: ledger_app::CategoryStore,
     R: ledger_app::ProposalStore,
     C: ledger_app::Clock,
+    X: ledger_app::ExchangeFillStore + ledger_app::ReconciliationResolutionStore,
 {
     let mut output = Vec::new();
     serve(input, &mut output, dispatcher)
@@ -149,7 +154,7 @@ fn draft(
 }
 
 #[tokio::test]
-async fn the_handshake_lists_exactly_the_six_tools_with_annotations() {
+async fn the_handshake_lists_exactly_the_seven_tools_with_annotations() {
     let memory = Memory::new();
     let frames = memory
         .run(
@@ -178,7 +183,8 @@ async fn the_handshake_lists_exactly_the_six_tools_with_annotations() {
             "get_risk_report",
             "get_events",
             "simulate_rebalance",
-            "propose_events"
+            "propose_events",
+            "get_reconciliation_diff"
         ]
     );
     for tool in frames[1]["result"]["tools"]
@@ -229,7 +235,8 @@ async fn read_only_mode_hides_and_refuses_propose_events() {
         .await;
 
     let names = tool_names(&frames[1]);
-    assert_eq!(names.len(), 5);
+    assert_eq!(names.len(), 6);
+    assert!(names.iter().any(|name| name == "get_reconciliation_diff"));
     assert!(!names.iter().any(|name| name == "propose_events"));
     assert_eq!(frames[2]["id"], 3);
     assert_eq!(error_code(&frames[2]), INVALID_PARAMS);
@@ -261,7 +268,13 @@ async fn forbidden_tools_are_never_listed_and_always_refused() {
             "reverse_event",
             "update_settings",
             "reset_demo_data",
-            "restore_ledger"
+            "restore_ledger",
+            "sync_exchange",
+            "save_exchange_credentials",
+            "delete_exchange_credentials",
+            "import_exchange_statement_csv",
+            "resolve_reconciliation_finding",
+            "unresolve_reconciliation_finding"
         ]
     );
     let names = tool_names(&frames[0]);
@@ -405,6 +418,7 @@ async fn tools_run_against_postgres_and_propose_only_writes_proposals() {
         categories: &store,
         proposals: &store,
         clock: &SystemClock,
+        reconciliation: &store,
         capabilities: ToolCapabilities::full(),
         proposal_source: ProposalSource::Mcp,
     };
@@ -489,6 +503,7 @@ async fn store_failures_never_leak_connection_details() {
         categories: &store,
         proposals: &store,
         clock: &SystemClock,
+        reconciliation: &store,
         capabilities: ToolCapabilities::full(),
         proposal_source: ProposalSource::Mcp,
     };
@@ -618,4 +633,63 @@ fn the_binary_fails_on_stderr_and_keeps_stdout_clean() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.starts_with("ledger-mcp: "), "{stderr}");
     }
+}
+
+#[tokio::test]
+async fn get_reconciliation_diff_works_in_read_only_mcp_without_leaking_raw_jsonb() {
+    let memory = Memory::new();
+    let occurred_at = Utc
+        .with_ymd_and_hms(2026, 7, 5, 10, 0, 0)
+        .single()
+        .unwrap_or_else(|| panic!("tanggal tidak sah"));
+    memory
+        .reconciliation
+        .insert_fills(&[ExchangeFill {
+            id: "bybit:exec:mcp-1".to_string(),
+            exchange: ExchangeId::Bybit,
+            ingest_channel: IngestChannel::Api,
+            account_scope: AccountScope::Unified,
+            kind: FillKind::Trade,
+            external_order_id: Some("ord-mcp".to_string()),
+            external_exec_id: Some("mcp-1".to_string()),
+            occurred_at,
+            asset: "ETH".to_string(),
+            quote_asset: Some("USDT".to_string()),
+            side: Some(TradeSide::Buy),
+            quantity: Decimal::from_str("1.5").unwrap_or_else(|error| panic!("{error}")),
+            price_usd: Some(Decimal::from(2000)),
+            amount_usd: Some(Decimal::from(3000)),
+            fee: Decimal::from(3),
+            fee_asset: Some("USDT".to_string()),
+            raw: json!({ "raw_only_field": "secret_raw_payload_4b1" }),
+            imported_at: occurred_at,
+        }])
+        .await
+        .unwrap_or_else(|error| panic!("{error:?}"));
+
+    let call_frame = call(
+        9,
+        "get_reconciliation_diff",
+        json!({ "exchange": "bybit", "limit": 10 }),
+    );
+    let frames = memory
+        .run(
+            ToolCapabilities::read_only(),
+            &lines(&[INITIALIZE, INITIALIZED, &call_frame]),
+        )
+        .await;
+
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[1]["id"], 9);
+    assert_eq!(frames[1]["result"]["isError"], false);
+    let structured = &frames[1]["result"]["structuredContent"];
+    assert_eq!(structured, &tool_payload(&frames[1]));
+    assert!(!frames[1].to_string().contains("secret_raw_payload_4b1"));
+    assert_eq!(structured["coverage"]["fill_count"], 1);
+    assert_eq!(structured["filtered_count"], 1);
+    let finding = &structured["findings"][0];
+    assert_eq!(finding["kind"], "unmatched_exchange_fill");
+    assert_eq!(finding["exchange"], "bybit");
+    assert_eq!(finding["asset"], "ETH");
+    assert_eq!(finding["proposable"], true);
 }

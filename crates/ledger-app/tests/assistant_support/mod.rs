@@ -10,9 +10,10 @@ use chrono::{DateTime, TimeZone, Utc};
 use ledger_app::{
     record_event, update_settings, AppError, Clock, DatabaseClass, EventDraft, FinishReason,
     HourlyClose, InMemoryCategoryStore, InMemoryLedgerStore, InMemoryLlmStore, InMemoryPriceStore,
-    InMemorySettingsStore, LedgerStore, LlmAccess, LlmBillingTier, LlmClient, LlmClientError,
-    LlmErrorKind, LlmModels, LlmPart, LlmRequest, LlmResponse, LlmRuntime, LlmUsage, PriceStore,
-    ProposalSource, SaltSource, Settings, Sleeper, ToolCapabilities, ToolDispatcher,
+    InMemoryReconciliationStore, InMemorySettingsStore, LedgerStore, LlmAccess, LlmBillingTier,
+    LlmClient, LlmClientError, LlmErrorKind, LlmModels, LlmPart, LlmRequest, LlmResponse,
+    LlmRuntime, LlmUsage, PriceStore, ProposalSource, SaltSource, Settings, Sleeper,
+    ToolCapabilities, ToolDispatcher,
 };
 use ledger_core::EventType;
 use ledger_hash::Hash;
@@ -184,6 +185,7 @@ pub struct Portfolio {
     pub prices: InMemoryPriceStore,
     pub settings: InMemorySettingsStore,
     pub categories: InMemoryCategoryStore,
+    pub reconciliation: InMemoryReconciliationStore,
     pub llm: InMemoryLlmStore,
     pub clock: FixedClock,
     pub salts: CounterSalt,
@@ -220,6 +222,7 @@ impl Portfolio {
             prices: InMemoryPriceStore::default(),
             settings: InMemorySettingsStore::default(),
             categories: InMemoryCategoryStore::default(),
+            reconciliation: InMemoryReconciliationStore::default(),
             llm: InMemoryLlmStore::default(),
             clock: FixedClock(now()),
             salts: CounterSalt::default(),
@@ -325,6 +328,7 @@ impl Portfolio {
         InMemoryCategoryStore,
         InMemoryLedgerStore,
         FixedClock,
+        InMemoryReconciliationStore,
     > {
         ToolDispatcher {
             ledger: &self.ledger,
@@ -333,6 +337,7 @@ impl Portfolio {
             categories: &self.categories,
             proposals: &self.ledger,
             clock: &self.clock,
+            reconciliation: &self.reconciliation,
             capabilities,
             proposal_source,
         }

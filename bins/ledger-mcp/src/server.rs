@@ -1,8 +1,9 @@
 use std::io;
 
 use ledger_app::{
-    CategoryStore, Clock, LedgerReader, LedgerStore, PriceStore, ProposalStore, SettingsStore,
-    ToolDeclaration, ToolDispatcher, ToolFailureKind, ToolName,
+    CategoryStore, Clock, ExchangeFillStore, LedgerReader, LedgerStore, PriceStore, ProposalStore,
+    ReconciliationResolutionStore, SettingsStore, ToolDeclaration, ToolDispatcher, ToolFailureKind,
+    ToolName,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncWrite};
@@ -14,13 +15,19 @@ use crate::protocol::{
 
 pub const SERVER_NAME: &str = "zenith-ledger-mcp";
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
-pub const FORBIDDEN_TOOLS: [&str; 6] = [
+pub const FORBIDDEN_TOOLS: [&str; 12] = [
     "approve_proposal_batch",
     "record_event",
     "reverse_event",
     "update_settings",
     "reset_demo_data",
     "restore_ledger",
+    "sync_exchange",
+    "save_exchange_credentials",
+    "delete_exchange_credentials",
+    "import_exchange_statement_csv",
+    "resolve_reconciliation_finding",
+    "unresolve_reconciliation_finding",
 ];
 
 const SUPPORTED_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -69,11 +76,11 @@ fn unavailable(id: Value, name: &str) -> Value {
     failure(id, INVALID_PARAMS, &format!("tool tidak tersedia: {shown}"))
 }
 
-pub struct Server<'d, 'a, L, P, S, G, R, C> {
-    dispatcher: &'d ToolDispatcher<'a, L, P, S, G, R, C>,
+pub struct Server<'d, 'a, L, P, S, G, R, C, X> {
+    dispatcher: &'d ToolDispatcher<'a, L, P, S, G, R, C, X>,
 }
 
-impl<L, P, S, G, R, C> Server<'_, '_, L, P, S, G, R, C>
+impl<L, P, S, G, R, C, X> Server<'_, '_, L, P, S, G, R, C, X>
 where
     L: LedgerStore + LedgerReader,
     P: PriceStore,
@@ -81,6 +88,7 @@ where
     G: CategoryStore,
     R: ProposalStore,
     C: Clock,
+    X: ExchangeFillStore + ReconciliationResolutionStore,
 {
     fn tools(&self) -> Value {
         let tools: Vec<Value> = self
@@ -146,10 +154,10 @@ where
     }
 }
 
-pub async fn serve<In, Out, L, P, S, G, R, C>(
+pub async fn serve<In, Out, L, P, S, G, R, C, X>(
     mut input: In,
     mut output: Out,
-    dispatcher: &ToolDispatcher<'_, L, P, S, G, R, C>,
+    dispatcher: &ToolDispatcher<'_, L, P, S, G, R, C, X>,
 ) -> io::Result<()>
 where
     In: AsyncBufRead + Unpin,
@@ -160,6 +168,7 @@ where
     G: CategoryStore,
     R: ProposalStore,
     C: Clock,
+    X: ExchangeFillStore + ReconciliationResolutionStore,
 {
     let server = Server { dispatcher };
     loop {

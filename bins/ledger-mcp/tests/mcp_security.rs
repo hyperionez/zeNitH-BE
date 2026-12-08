@@ -3,12 +3,14 @@ use std::str::FromStr;
 
 use chrono::{TimeZone, Utc};
 use ledger_app::{
-    record_event, EventDraft, InMemoryCategoryStore, InMemoryLedgerStore, InMemoryPriceStore,
-    InMemorySettingsStore, LedgerStore, OsSaltSource, ProposalSource, ProposalStatus,
-    ProposalStore, SystemClock, ToolCapabilities, ToolDispatcher, MANUAL_SOURCE,
+    record_event, AccountScope, EventDraft, ExchangeFill, ExchangeFillStore, ExchangeId, FillKind,
+    InMemoryCategoryStore, InMemoryLedgerStore, InMemoryPriceStore, InMemoryReconciliationStore,
+    InMemorySettingsStore, IngestChannel, LedgerStore, OsSaltSource, ProposalSource,
+    ProposalStatus, ProposalStore, SystemClock, ToolCapabilities, ToolDispatcher, TradeSide,
+    MANUAL_SOURCE,
 };
 use ledger_core::EventType;
-use ledger_mcp::serve;
+use ledger_mcp::{serve, FORBIDDEN_TOOLS};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
@@ -20,6 +22,7 @@ struct MemoryEnv {
     prices: InMemoryPriceStore,
     settings: InMemorySettingsStore,
     categories: InMemoryCategoryStore,
+    reconciliation: InMemoryReconciliationStore,
 }
 
 impl MemoryEnv {
@@ -29,6 +32,7 @@ impl MemoryEnv {
             prices: InMemoryPriceStore::default(),
             settings: InMemorySettingsStore::default(),
             categories: InMemoryCategoryStore::default(),
+            reconciliation: InMemoryReconciliationStore::default(),
         };
         let when = Utc
             .with_ymd_and_hms(2026, 6, 1, 9, 0, 0)
@@ -105,6 +109,37 @@ impl MemoryEnv {
             categories: &self.categories,
             proposals: &self.ledger,
             clock: &SystemClock,
+            reconciliation: &self.reconciliation,
+            capabilities,
+            proposal_source: ProposalSource::Mcp,
+        };
+        let mut output = Vec::new();
+        must(serve(input.as_bytes(), &mut output, &dispatcher).await);
+        let text = must(String::from_utf8(output));
+        let last_line = text
+            .lines()
+            .last()
+            .unwrap_or_else(|| panic!("missing response frame"));
+        must(serde_json::from_str(last_line))
+    }
+
+    async fn list_tools(&self, capabilities: ToolCapabilities) -> Value {
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+        })
+        .to_string();
+        let input = format!("{INITIALIZE}\n{INITIALIZED}\n{request}\n");
+        let dispatcher = ToolDispatcher {
+            ledger: &self.ledger,
+            prices: &self.prices,
+            settings: &self.settings,
+            categories: &self.categories,
+            proposals: &self.ledger,
+            clock: &SystemClock,
+            reconciliation: &self.reconciliation,
             capabilities,
             proposal_source: ProposalSource::Mcp,
         };
@@ -387,4 +422,145 @@ async fn valid_swap_proposal_via_mcp_never_mutates_events_and_read_only_blocks_i
     let serialized = accepted.to_string();
     assert!(!serialized.contains("postgres://"));
     assert!(!serialized.contains("password"));
+}
+
+#[tokio::test]
+async fn get_reconciliation_diff_enforces_schema_bounds_read_only_and_never_leaks_raw() {
+    let env = MemoryEnv::seeded().await;
+    let occurred_at = Utc
+        .with_ymd_and_hms(2026, 6, 2, 10, 0, 0)
+        .single()
+        .unwrap_or_else(|| panic!("invalid timestamp"));
+    must(
+        env.reconciliation
+            .insert_fills(&[ExchangeFill {
+                id: "bybit:exec:mcp-sec-1".to_string(),
+                exchange: ExchangeId::Bybit,
+                ingest_channel: IngestChannel::Api,
+                account_scope: AccountScope::Unified,
+                kind: FillKind::Trade,
+                external_order_id: Some("ord-mcp-sec-1".to_string()),
+                external_exec_id: Some("mcp-sec-1".to_string()),
+                occurred_at,
+                asset: "SOL".to_string(),
+                quote_asset: Some("USDT".to_string()),
+                side: Some(TradeSide::Buy),
+                quantity: decimal("3"),
+                price_usd: Some(decimal("140")),
+                amount_usd: Some(decimal("420")),
+                fee: decimal("0.42"),
+                fee_asset: Some("USDT".to_string()),
+                raw: json!({
+                    "api_secret": "MCP_CANARY_SECRET_777",
+                    "User_ID": "888777666",
+                    "headers": "X-BAPI-API-KEY:FAKE"
+                }),
+                imported_at: occurred_at,
+            }])
+            .await,
+    );
+
+    let invalid_arguments = [
+        json!({ "raw": true }),
+        json!({ "include_raw": true }),
+        json!({ "api_key": "fake" }),
+        json!({ "sync": true }),
+        json!({ "limit": 0 }),
+        json!({ "limit": 31 }),
+        json!({ "limit": -5 }),
+        json!({ "cursor": "tampered!cursor!" }),
+        json!({ "from": "2026-06-10T00:00:00Z", "to": "2026-06-01T00:00:00Z" }),
+    ];
+    for capabilities in [ToolCapabilities::read_only(), ToolCapabilities::full()] {
+        for bad_args in &invalid_arguments {
+            let frame = env
+                .call_tool(capabilities, "get_reconciliation_diff", bad_args.clone())
+                .await;
+            assert!(
+                is_tool_rejected(&frame),
+                "invalid get_reconciliation_diff args must be rejected: {bad_args} -> {frame}"
+            );
+        }
+
+        let valid = env
+            .call_tool(
+                capabilities,
+                "get_reconciliation_diff",
+                json!({ "exchange": "bybit", "limit": 30 }),
+            )
+            .await;
+        assert!(!is_tool_rejected(&valid), "{valid}");
+        let serialized = valid.to_string();
+        for forbidden in [
+            "MCP_CANARY_SECRET_777",
+            "888777666",
+            "X-BAPI-API-KEY",
+            "\"raw\"",
+            "postgres://",
+            "password",
+        ] {
+            assert!(
+                !serialized.contains(forbidden),
+                "get_reconciliation_diff response leaked {forbidden}: {serialized}"
+            );
+        }
+        assert_eq!(valid["result"]["structuredContent"]["filtered_count"], 1);
+    }
+
+    assert_eq!(must(env.ledger.load_all().await).len(), 2);
+    assert_eq!(
+        must(env.ledger.list_proposal_batches(None, 50, None).await)
+            .batches
+            .len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn all_twelve_forbidden_tools_and_unregistered_reconcile_writes_are_blocked() {
+    let env = MemoryEnv::seeded().await;
+    assert_eq!(FORBIDDEN_TOOLS.len(), 12);
+
+    for capabilities in [ToolCapabilities::read_only(), ToolCapabilities::full()] {
+        let listed = env.list_tools(capabilities).await;
+        let tools = listed["result"]["tools"]
+            .as_array()
+            .unwrap_or_else(|| panic!("tools array missing: {listed}"));
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        for forbidden in FORBIDDEN_TOOLS {
+            assert!(
+                !names.contains(&forbidden),
+                "forbidden tool exposed in tools/list: {forbidden}"
+            );
+        }
+        let reconcile_tool = tools
+            .iter()
+            .find(|tool| tool["name"].as_str() == Some("get_reconciliation_diff"))
+            .unwrap_or_else(|| panic!("get_reconciliation_diff missing from tools/list"));
+        assert_eq!(reconcile_tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(reconcile_tool["annotations"]["idempotentHint"], true);
+        assert_eq!(reconcile_tool["annotations"]["openWorldHint"], false);
+
+        for tool_name in FORBIDDEN_TOOLS
+            .into_iter()
+            .chain(["create_reconciliation_proposals"])
+        {
+            let frame = env.call_tool(capabilities, tool_name, json!({})).await;
+            assert_eq!(
+                frame["error"]["code"], -32602,
+                "tool {tool_name} must fail with INVALID_PARAMS (-32602): {frame}"
+            );
+        }
+    }
+
+    assert_eq!(must(env.ledger.load_all().await).len(), 2);
+    assert_eq!(
+        must(env.ledger.list_proposal_batches(None, 50, None).await)
+            .batches
+            .len(),
+        0
+    );
 }

@@ -1,13 +1,17 @@
 mod assistant_support;
 
-use assistant_support::{decimal, CounterSalt, Portfolio};
+use assistant_support::{day, decimal, CounterSalt, Portfolio};
 use ledger_app::{
-    approve_proposal_batch, load_settings, LedgerStore, ProposalSource, ProposalStatus,
-    ProposalStore, ToolCapabilities, ToolFailureKind, ToolName,
+    approve_proposal_batch, load_settings, AccountScope, ExchangeFill, ExchangeFillStore,
+    ExchangeId, FillKind, IngestChannel, LedgerStore, ProposalSource, ProposalStatus,
+    ProposalStore, ToolCapabilities, ToolFailureKind, ToolName, TradeSide, WalletBalanceSnapshot,
 };
 use ledger_core::EventType;
 use ledger_hash::CURRENT_HASH_VERSION;
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use uuid::Uuid;
 
 fn text<'a>(value: &'a Value, field: &str) -> &'a str {
     value[field]
@@ -35,7 +39,8 @@ fn every_tool_has_a_schema_and_only_propose_events_writes() {
             "get_risk_report",
             "get_events",
             "simulate_rebalance",
-            "propose_events"
+            "propose_events",
+            "get_reconciliation_diff"
         ]
     );
     for tool in ToolName::ALL {
@@ -46,10 +51,11 @@ fn every_tool_has_a_schema_and_only_propose_events_writes() {
         assert_eq!(tool.is_read_only(), tool != ToolName::ProposeEvents);
         assert_eq!(ToolName::from_name(tool.as_str()), Some(tool));
     }
-    assert_eq!(ToolCapabilities::full().tools().len(), 6);
+    assert_eq!(ToolCapabilities::full().tools().len(), 7);
     let read_only = ToolCapabilities::read_only().tools();
-    assert_eq!(read_only.len(), 5);
+    assert_eq!(read_only.len(), 6);
     assert!(!read_only.contains(&ToolName::ProposeEvents));
+    assert!(read_only.contains(&ToolName::GetReconciliationDiff));
 }
 
 #[tokio::test]
@@ -505,4 +511,100 @@ async fn swap_is_accepted_by_propose_events_and_exposed_by_get_events() {
     assert!(buy_item["to_asset"].is_null());
     assert!(buy_item["to_quantity"].is_null());
     assert_eq!(buy_item["hash_version"], CURRENT_HASH_VERSION);
+}
+
+#[tokio::test]
+async fn get_reconciliation_diff_returns_compact_paginated_diff_without_raw() {
+    let portfolio = Portfolio::seeded().await;
+    let fill = ExchangeFill {
+        id: "bybit:exec:unmatched-1".to_string(),
+        exchange: ExchangeId::Bybit,
+        ingest_channel: IngestChannel::Api,
+        account_scope: AccountScope::Unified,
+        kind: FillKind::Trade,
+        external_order_id: Some("ord-unmatched".to_string()),
+        external_exec_id: Some("unmatched-1".to_string()),
+        occurred_at: day(6, 10),
+        asset: "SOL".to_string(),
+        quote_asset: Some("USDT".to_string()),
+        side: Some(TradeSide::Buy),
+        quantity: decimal("2"),
+        price_usd: Some(decimal("150")),
+        amount_usd: Some(decimal("300")),
+        fee: decimal("0.3"),
+        fee_asset: Some("USDT".to_string()),
+        raw: json!({ "secret_raw_marker": "never-leak-raw" }),
+        imported_at: day(10, 12),
+    };
+    portfolio
+        .reconciliation
+        .insert_fills(&[fill])
+        .await
+        .unwrap();
+    let mut balances = BTreeMap::new();
+    balances.insert("USDT".to_string(), decimal("980"));
+    balances.insert("ABC".to_string(), decimal("4"));
+    balances.insert("XYZ".to_string(), decimal("100"));
+    portfolio
+        .reconciliation
+        .save_balance_snapshot(&WalletBalanceSnapshot {
+            id: Uuid::new_v4(),
+            exchange: ExchangeId::Bybit,
+            account_scope: AccountScope::Unified,
+            captured_at: day(10, 12),
+            balances,
+        })
+        .await
+        .unwrap();
+
+    let dispatcher = portfolio.dispatcher(ToolCapabilities::read_only(), ProposalSource::Mcp);
+    let outcome = dispatcher
+        .dispatch(
+            "get_reconciliation_diff",
+            &json!({ "exchange": "bybit", "limit": 1 }),
+        )
+        .await
+        .unwrap();
+    let content = &outcome.content;
+    assert_eq!(outcome.citation.tool_name, "get_reconciliation_diff");
+    assert_eq!(outcome.created_batch_id, None);
+    assert!(!content.to_string().contains("never-leak-raw"));
+    assert_eq!(content["coverage"]["fill_count"], 1);
+    assert_eq!(content["filtered_count"], 2);
+    assert_eq!(content["findings"].as_array().unwrap().len(), 1);
+    assert!(content["next_cursor"].is_string());
+    let deltas = content["summary"]["wallet_deltas"].as_array().unwrap();
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(deltas[0]["asset"], "USDT");
+    assert_eq!(text(&deltas[0], "delta_qty"), "-20.00000000");
+
+    let cursor = content["next_cursor"].as_str().unwrap();
+    let page_two = dispatcher
+        .dispatch(
+            "get_reconciliation_diff",
+            &json!({ "exchange": "bybit", "limit": 1, "cursor": cursor }),
+        )
+        .await
+        .unwrap()
+        .content;
+    assert_eq!(page_two["findings"].as_array().unwrap().len(), 1);
+    assert!(page_two["next_cursor"].is_null());
+
+    for invalid in [
+        json!({ "limit": 0 }),
+        json!({ "limit": 31 }),
+        json!({ "unknown_field": true }),
+        json!({ "cursor": "not-a-valid-cursor" }),
+    ] {
+        let failure = dispatcher
+            .dispatch("get_reconciliation_diff", &invalid)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.kind, ToolFailureKind::InvalidArguments, "{invalid}");
+    }
+    assert_eq!(portfolio.ledger.count_pending_batches().await.unwrap(), 0);
+    assert_eq!(
+        Decimal::from_str_exact(text(&deltas[0], "exchange_qty")).unwrap(),
+        decimal("980")
+    );
 }

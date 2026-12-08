@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::canonical::{canonical_json, decimal_text, hex, keccak};
 use crate::categories::CategoryStore;
+use crate::exchange::{ExchangeFillStore, ReconciliationResolutionStore};
 use crate::llm::{
     CachedAnswer, FinishReason, LlmCacheStore, LlmCallStore, LlmClient, LlmClientError,
     LlmErrorKind, LlmMessage, LlmOperation, LlmPart, LlmRequest, LlmRole, LlmRuntime,
@@ -30,10 +31,10 @@ const MAX_INTENT_CHARS: usize = 64;
 const MAX_ANSWER_TOKENS: u32 = 2048;
 const MAX_CANONICALIZER_TOKENS: u32 = 256;
 const MAX_DUPLICATE_TOOL_CALLS: usize = 1;
-const DATA_VERSION_DOMAIN: &[u8] = b"zenith:data_version:v1";
+const DATA_VERSION_DOMAIN: &[u8] = b"zenith:data_version:v2";
 const CACHE_KEY_DOMAIN: &[u8] = b"zenith:llm_cache:v1";
 
-const CANONICAL_INTENTS: [&str; 11] = [
+const CANONICAL_INTENTS: [&str; 12] = [
     "portfolio_summary",
     "risk_analysis",
     "allocation_drift",
@@ -44,13 +45,15 @@ const CANONICAL_INTENTS: [&str; 11] = [
     "position_detail",
     "propose_events",
     "import",
+    "reconciliation",
     "other",
 ];
 const UNCACHEABLE_INTENTS: [&str; 2] = ["propose_events", "import"];
-const QUESTION_KEYED_INTENTS: [&str; 4] = [
+const QUESTION_KEYED_INTENTS: [&str; 5] = [
     "rebalance_simulation",
     "simulate_trim",
     "events_summary",
+    "reconciliation",
     "other",
 ];
 const QUESTION_HASH_DOMAIN: &[u8] = b"zenith:question:v1";
@@ -241,8 +244,17 @@ pub async fn data_version(
     ledger: &impl LedgerStore,
     prices: &impl PriceStore,
     settings: &impl SettingsStore,
+    reconciliation: &impl ExchangeFillStore,
 ) -> Result<Hash, AppError> {
     let projection = ledger.projection().await?;
+    let revision = reconciliation.reconciliation_revision().await?;
+    let revision_json = json!({
+        "fill_count": revision.fill_count,
+        "latest_fill_imported_at": revision.latest_fill_imported_at.map(|at| at.to_rfc3339()),
+        "latest_snapshot_at": revision.latest_snapshot_at.map(|at| at.to_rfc3339()),
+        "resolution_count": revision.resolution_count,
+        "latest_resolution_updated_at": revision.latest_resolution_updated_at.map(|at| at.to_rfc3339()),
+    });
     let settings = settings.load_settings().await?;
     let mut assets: BTreeSet<String> = held_assets(&projection.state)
         .map(|(asset, _)| asset.clone())
@@ -279,6 +291,7 @@ pub async fn data_version(
         &head_hash,
         canonical_json(&Value::Object(snapshot)).as_bytes(),
         canonical_json(&settings_json).as_bytes(),
+        canonical_json(&revision_json).as_bytes(),
     ]))
 }
 
@@ -461,8 +474,8 @@ struct LoopOutcome {
     complete: bool,
 }
 
-async fn run_tool_loop<L, P, S, G, R, D, C, Z, K, T>(
-    dispatcher: &ToolDispatcher<'_, L, P, S, G, R, D>,
+async fn run_tool_loop<L, P, S, G, R, D, X, C, Z, K, T>(
+    dispatcher: &ToolDispatcher<'_, L, P, S, G, R, D, X>,
     runtime: &LlmRuntime<'_, C, Z, K, T>,
     mut messages: Vec<LlmMessage>,
     system_instruction: String,
@@ -475,6 +488,7 @@ where
     G: CategoryStore,
     R: ProposalStore,
     D: Clock,
+    X: ExchangeFillStore + ReconciliationResolutionStore,
     C: LlmClient,
     Z: Sleeper,
     K: Clock,
@@ -583,8 +597,8 @@ fn month_code(clock: &impl Clock) -> String {
     format!("{:04}-{:02}", now.year(), now.month())
 }
 
-pub async fn ask_assistant<L, P, S, G, R, D, C, Z, K, T>(
-    dispatcher: &ToolDispatcher<'_, L, P, S, G, R, D>,
+pub async fn ask_assistant<L, P, S, G, R, D, X, C, Z, K, T>(
+    dispatcher: &ToolDispatcher<'_, L, P, S, G, R, D, X>,
     runtime: &LlmRuntime<'_, C, Z, K, T>,
     cache: &impl LlmCacheStore,
     request: AskAssistantRequest,
@@ -596,6 +610,7 @@ where
     G: CategoryStore,
     R: ProposalStore,
     D: Clock,
+    X: ExchangeFillStore + ReconciliationResolutionStore,
     C: LlmClient,
     Z: Sleeper,
     K: Clock,
@@ -604,7 +619,13 @@ where
     let started = Instant::now();
     validate_question(&request.question)?;
     runtime.access.check()?;
-    let version = data_version(dispatcher.ledger, dispatcher.prices, dispatcher.settings).await?;
+    let version = data_version(
+        dispatcher.ledger,
+        dispatcher.prices,
+        dispatcher.settings,
+        dispatcher.reconciliation,
+    )
+    .await?;
     let mut usage = Usage::default();
     let quick_prompt = request
         .quick_prompt

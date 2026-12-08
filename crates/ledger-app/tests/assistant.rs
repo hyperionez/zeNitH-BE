@@ -7,12 +7,17 @@ use assistant_support::{
     FakeSleeper, Portfolio,
 };
 use ledger_app::{
-    ask_assistant, data_version, AppError, AskAssistantRequest, AssistantLocale, ChatTurn,
-    FinishReason, LlmCallStatus, LlmClientError, LlmErrorKind, LlmOperation, LlmPart, LlmResponse,
-    LlmRole, LlmUsage, ProposalSource, ProposalStore, QuickPromptId, ToolCapabilities,
+    ask_assistant, data_version, resolve_reconciliation_finding, AccountScope, AppError,
+    AskAssistantRequest, AssistantLocale, ChatTurn, ExchangeFill, ExchangeFillStore, ExchangeId,
+    FillKind, FinishReason, IngestChannel, LlmCallStatus, LlmClientError, LlmErrorKind,
+    LlmOperation, LlmPart, LlmResponse, LlmRole, LlmUsage, ProposalSource, ProposalStore,
+    QuickPromptId, ResolutionStatus, ToolCapabilities, TradeSide, WalletBalanceSnapshot,
     MAX_ASSISTANT_QUESTION_CHARS,
 };
+use rust_decimal::Decimal;
 use serde_json::json;
+use std::collections::BTreeMap;
+use uuid::Uuid;
 
 fn question(text: &str) -> AskAssistantRequest {
     AskAssistantRequest {
@@ -77,7 +82,7 @@ async fn quick_prompts_skip_the_canonicalizer() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].model, "main-model");
     assert_eq!(requests[0].effort.as_deref(), Some("low"));
-    assert_eq!(requests[0].tools.len(), 6);
+    assert_eq!(requests[0].tools.len(), 7);
     assert_eq!(
         operations(&portfolio),
         vec![(LlmOperation::Chat, false, LlmCallStatus::Ok)]
@@ -229,7 +234,14 @@ async fn new_events_prices_or_targets_change_the_data_version_and_miss_the_cache
     let portfolio = Portfolio::seeded().await;
     let client = FakeLlmClient::default();
     let sleeper = FakeSleeper::default();
-    let version = || data_version(&portfolio.ledger, &portfolio.prices, &portfolio.settings);
+    let version = || {
+        data_version(
+            &portfolio.ledger,
+            &portfolio.prices,
+            &portfolio.settings,
+            &portfolio.reconciliation,
+        )
+    };
     let mut versions = vec![version().await.unwrap()];
     assert_eq!(version().await.unwrap(), versions[0]);
 
@@ -832,4 +844,103 @@ async fn truncated_answers_are_not_cached() {
 
     assert!(!again.from_cache);
     assert_eq!(again.answer_markdown, "Lengkap.");
+}
+
+#[tokio::test]
+async fn reconciliation_changes_update_data_version_and_reconciliation_intent_is_question_keyed() {
+    let portfolio = Portfolio::seeded().await;
+    let version = || {
+        data_version(
+            &portfolio.ledger,
+            &portfolio.prices,
+            &portfolio.settings,
+            &portfolio.reconciliation,
+        )
+    };
+    let v0 = version().await.unwrap();
+
+    let fill = ExchangeFill {
+        id: "bybit:exec:e1".to_string(),
+        exchange: ExchangeId::Bybit,
+        ingest_channel: IngestChannel::Api,
+        account_scope: AccountScope::Unified,
+        kind: FillKind::Trade,
+        external_order_id: Some("ord-1".to_string()),
+        external_exec_id: Some("e1".to_string()),
+        occurred_at: day(4, 10),
+        asset: "ABC".to_string(),
+        quote_asset: Some("USDT".to_string()),
+        side: Some(TradeSide::Buy),
+        quantity: Decimal::ONE,
+        price_usd: Some(Decimal::from(200)),
+        amount_usd: Some(Decimal::from(200)),
+        fee: Decimal::ZERO,
+        fee_asset: None,
+        raw: json!({ "execId": "e1" }),
+        imported_at: day(10, 12),
+    };
+    portfolio
+        .reconciliation
+        .insert_fills(&[fill])
+        .await
+        .unwrap();
+    let v1 = version().await.unwrap();
+    assert_ne!(v0, v1);
+
+    let mut balances = BTreeMap::new();
+    balances.insert("USDT".to_string(), Decimal::from(1000));
+    portfolio
+        .reconciliation
+        .save_balance_snapshot(&WalletBalanceSnapshot {
+            id: Uuid::new_v4(),
+            exchange: ExchangeId::Bybit,
+            account_scope: AccountScope::Unified,
+            captured_at: day(10, 12),
+            balances,
+        })
+        .await
+        .unwrap();
+    let v2 = version().await.unwrap();
+    assert_ne!(v1, v2);
+
+    let fingerprint = "a".repeat(64);
+    resolve_reconciliation_finding(
+        &portfolio.reconciliation,
+        &portfolio.clock,
+        &fingerprint,
+        ResolutionStatus::Ignored,
+        "diabaikan untuk uji",
+        None,
+    )
+    .await
+    .unwrap();
+    let v3 = version().await.unwrap();
+    assert_ne!(v2, v3);
+
+    let client = FakeLlmClient::scripted(vec![
+        json_response(json!({ "intent": "reconciliation", "params": {}, "cacheable": true })),
+        text_response("Selisih BTC."),
+        json_response(json!({ "intent": "reconciliation", "params": {}, "cacheable": true })),
+        text_response("Selisih USDT."),
+        json_response(json!({ "intent": "reconciliation", "params": {}, "cacheable": true })),
+    ]);
+    let sleeper = FakeSleeper::default();
+
+    let first = ask(&portfolio, &client, &sleeper, question("Cek selisih BTC"))
+        .await
+        .unwrap();
+    let second = ask(&portfolio, &client, &sleeper, question("Cek selisih USDT"))
+        .await
+        .unwrap();
+    let repeat_first = ask(&portfolio, &client, &sleeper, question("Cek selisih BTC"))
+        .await
+        .unwrap();
+
+    assert_eq!(first.intent.as_deref(), Some("reconciliation"));
+    assert!(!first.from_cache);
+    assert_eq!(first.answer_markdown, "Selisih BTC.");
+    assert!(!second.from_cache);
+    assert_eq!(second.answer_markdown, "Selisih USDT.");
+    assert!(repeat_first.from_cache);
+    assert_eq!(repeat_first.answer_markdown, "Selisih BTC.");
 }

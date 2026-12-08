@@ -8,9 +8,14 @@ use uuid::Uuid;
 
 use crate::canonical::{canonical_json, decimal_string, decimal_text, hex};
 use crate::categories::{asset_categories, CategoryStore};
+use crate::exchange::{ExchangeFillStore, ExchangeId, ReconciliationResolutionStore};
 use crate::market::{PriceStore, SettingsStore};
 use crate::proposals::{
     create_proposals, preview_proposal_batch, DraftInput, ProposalSource, ProposalStore,
+};
+use crate::reconcile::{
+    reconciliation_diff, reconciliation_diff_json, FindingKind, ReconciliationQuery,
+    DEFAULT_RECONCILE_TOOL_LIMIT, MAX_RECONCILE_LIMIT,
 };
 use crate::risk::{risk_report, ExclusionReason, RiskWindow};
 use crate::simulate::{simulate_rebalance, SimulateArguments};
@@ -36,16 +41,18 @@ pub enum ToolName {
     GetEvents,
     SimulateRebalance,
     ProposeEvents,
+    GetReconciliationDiff,
 }
 
 impl ToolName {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::GetPositions,
         Self::GetSummary,
         Self::GetRiskReport,
         Self::GetEvents,
         Self::SimulateRebalance,
         Self::ProposeEvents,
+        Self::GetReconciliationDiff,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -56,6 +63,7 @@ impl ToolName {
             Self::GetEvents => "get_events",
             Self::SimulateRebalance => "simulate_rebalance",
             Self::ProposeEvents => "propose_events",
+            Self::GetReconciliationDiff => "get_reconciliation_diff",
         }
     }
 
@@ -165,6 +173,25 @@ impl ToolName {
                     "required": ["rationale", "drafts"]
                 }),
             ),
+            Self::GetReconciliationDiff => (
+                "Read-only, offline comparison of the ledger against stored exchange fills and wallet snapshots. Findings are sorted by estimated USD impact, money and quantities are decimal strings, and raw exchange payloads are never returned.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "exchange": { "type": "string", "enum": ["bybit", "binance", "all"] },
+                        "from": { "type": "string", "description": "RFC 3339 timestamp." },
+                        "to": { "type": "string", "description": "RFC 3339 timestamp." },
+                        "asset": { "type": "string" },
+                        "kinds": {
+                            "type": "array",
+                            "items": { "type": "string", "enum": FINDING_KIND_NAMES }
+                        },
+                        "include_resolved": { "type": "boolean" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": MAX_RECONCILE_LIMIT },
+                        "cursor": { "type": "string" }
+                    }
+                }),
+            ),
         };
         ToolDeclaration {
             name: self.as_str().to_string(),
@@ -187,6 +214,19 @@ const EVENT_TYPE_NAMES: [&str; 12] = [
     "AIRDROP",
     "COIN_LOSS",
     "SWAP",
+];
+
+const FINDING_KIND_NAMES: [&str; 10] = [
+    "unmatched_exchange_fill",
+    "unmatched_ledger_event",
+    "duplicate_ledger_event",
+    "missing_cash_leg_or_type_mismatch",
+    "base_fee_quantity_delta",
+    "fee_mismatch",
+    "amount_mismatch",
+    "timestamp_drift",
+    "unrecorded_fee_drift",
+    "wallet_balance_gap",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -369,18 +409,61 @@ struct ProposeDraftArguments {
     to_quantity: Option<Decimal>,
 }
 
-pub struct ToolDispatcher<'a, L, P, S, G, R, C> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ExchangeFilter {
+    Bybit,
+    Binance,
+    All,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReconciliationArguments {
+    exchange: Option<ExchangeFilter>,
+    from: Option<DateTime<Utc>>,
+    to: Option<DateTime<Utc>>,
+    asset: Option<String>,
+    #[serde(default)]
+    kinds: Vec<FindingKind>,
+    #[serde(default)]
+    include_resolved: bool,
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+impl ReconciliationArguments {
+    fn into_query(self) -> ReconciliationQuery {
+        ReconciliationQuery {
+            exchange: match self.exchange {
+                Some(ExchangeFilter::Bybit) => Some(ExchangeId::Bybit),
+                Some(ExchangeFilter::Binance) => Some(ExchangeId::Binance),
+                Some(ExchangeFilter::All) | None => None,
+            },
+            from: self.from,
+            to: self.to,
+            asset: self.asset,
+            kinds: self.kinds,
+            include_resolved: self.include_resolved,
+            limit: self.limit.unwrap_or(DEFAULT_RECONCILE_TOOL_LIMIT),
+            cursor: self.cursor,
+        }
+    }
+}
+
+pub struct ToolDispatcher<'a, L, P, S, G, R, C, X> {
     pub ledger: &'a L,
     pub prices: &'a P,
     pub settings: &'a S,
     pub categories: &'a G,
     pub proposals: &'a R,
     pub clock: &'a C,
+    pub reconciliation: &'a X,
     pub capabilities: ToolCapabilities,
     pub proposal_source: ProposalSource,
 }
 
-impl<L, P, S, G, R, C> ToolDispatcher<'_, L, P, S, G, R, C>
+impl<L, P, S, G, R, C, X> ToolDispatcher<'_, L, P, S, G, R, C, X>
 where
     L: LedgerStore + LedgerReader,
     P: PriceStore,
@@ -388,6 +471,7 @@ where
     G: CategoryStore,
     R: ProposalStore,
     C: Clock,
+    X: ExchangeFillStore + ReconciliationResolutionStore,
 {
     pub fn declarations(&self) -> Vec<ToolDeclaration> {
         self.capabilities
@@ -435,6 +519,11 @@ where
                 let (content, batch_id) = self.propose(parse_arguments(arguments)?).await?;
                 (content, Some(batch_id))
             }
+            ToolName::GetReconciliationDiff => (
+                self.reconciliation_diff(parse_arguments(arguments)?)
+                    .await?,
+                None,
+            ),
         };
         let head_seq = self
             .ledger
@@ -509,6 +598,23 @@ where
             "head_seq": projection.head.map(|head| head.seq),
             "positions": positions,
         }))
+    }
+
+    async fn reconciliation_diff(
+        &self,
+        arguments: ReconciliationArguments,
+    ) -> Result<Value, ToolFailure> {
+        let diff = reconciliation_diff(
+            self.ledger,
+            self.reconciliation,
+            self.reconciliation,
+            self.proposals,
+            self.prices,
+            &arguments.into_query(),
+        )
+        .await
+        .map_err(|error| ToolFailure::from_app_error(&error))?;
+        Ok(reconciliation_diff_json(&diff))
     }
 
     async fn summary(&self) -> Result<Value, ToolFailure> {

@@ -97,6 +97,7 @@ async fn run() -> Result<(), String> {
         categories: &store,
         proposals: &store,
         clock: &SystemClock,
+        reconciliation: &store,
         capabilities,
         proposal_source: ProposalSource::Mcp,
     };
