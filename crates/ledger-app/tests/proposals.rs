@@ -837,6 +837,7 @@ fn proposal_sources_and_warnings_use_the_closed_wire_codes() {
         [
             "\"proposal:assistant\"",
             "\"proposal:mcp\"",
+            "\"proposal:reconciliation\"",
             "\"import:csv\"",
             "\"import:screenshot\""
         ]
@@ -863,6 +864,17 @@ fn proposal_sources_and_warnings_use_the_closed_wire_codes() {
             "code": "amount_recomputed",
             "amounts": { "from": "70", "to": "61.725" }
         })
+    );
+    let fair_value = serde_json::to_value(ProposalWarning {
+        code: ProposalWarningCode::FairValueEstimated,
+        asset: None,
+        amounts: None,
+        text: None,
+    })
+    .unwrap();
+    assert_eq!(
+        fair_value,
+        serde_json::json!({ "code": "fair_value_estimated" })
     );
     let noisy = ProposalWarning::with_text(ProposalWarningCode::Ambiguity, "  two\nlines\u{7} ");
     assert_eq!(noisy.text.as_deref(), Some("two lines"));

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 
 use chrono::{DateTime, SubsecRound, Utc};
@@ -59,6 +60,8 @@ pub enum ProposalSource {
     Assistant,
     #[serde(rename = "proposal:mcp")]
     Mcp,
+    #[serde(rename = "proposal:reconciliation")]
+    Reconciliation,
     #[serde(rename = "import:csv")]
     ImportCsv,
     #[serde(rename = "import:screenshot")]
@@ -66,9 +69,10 @@ pub enum ProposalSource {
 }
 
 impl ProposalSource {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Assistant,
         Self::Mcp,
+        Self::Reconciliation,
         Self::ImportCsv,
         Self::ImportScreenshot,
     ];
@@ -77,6 +81,7 @@ impl ProposalSource {
         match self {
             Self::Assistant => "proposal:assistant",
             Self::Mcp => "proposal:mcp",
+            Self::Reconciliation => "proposal:reconciliation",
             Self::ImportCsv => "import:csv",
             Self::ImportScreenshot => "import:screenshot",
         }
@@ -96,6 +101,7 @@ pub enum ProposalWarningCode {
     FeeInAsset,
     LowConfidence,
     Ambiguity,
+    FairValueEstimated,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +182,8 @@ pub struct Proposal {
     pub warnings: Vec<ProposalWarning>,
     pub status: ProposalStatus,
     pub resulting_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconciliation_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,6 +359,43 @@ pub trait ProposalStore: Send + Sync {
     ) -> impl Future<Output = Result<ApprovedProposalBatch, AppError>> + Send
     where
         F: FnOnce(&[StoredEvent], &[Proposal]) -> Result<Vec<StoredEvent>, AppError> + Send;
+
+    fn pending_reconciliation_batches(
+        &self,
+        fingerprints: &[String],
+    ) -> impl Future<Output = Result<BTreeMap<String, Uuid>, AppError>> + Send {
+        async move {
+            let mut found = BTreeMap::new();
+            if fingerprints.is_empty() {
+                return Ok(found);
+            }
+            let mut before = None;
+            loop {
+                let page = self
+                    .list_proposal_batches(
+                        Some(ProposalStatus::Pending),
+                        MAX_PROPOSAL_BATCH_PAGE,
+                        before,
+                    )
+                    .await?;
+                for proposal in page.batches.iter().flat_map(|batch| batch.items.iter()) {
+                    if let Some(fingerprint) = &proposal.reconciliation_fingerprint {
+                        if proposal.status == ProposalStatus::Pending
+                            && fingerprints.contains(fingerprint)
+                        {
+                            found
+                                .entry(fingerprint.clone())
+                                .or_insert(proposal.batch_id);
+                        }
+                    }
+                }
+                match page.next_cursor {
+                    Some(cursor) if before != Some(cursor) => before = Some(cursor),
+                    _ => return Ok(found),
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn invalid_draft(reason: impl Into<String>) -> DraftRejection {
@@ -502,6 +547,17 @@ pub async fn create_proposals(
     rationale: &str,
     inputs: Vec<DraftInput>,
 ) -> Result<CreatedProposalBatch, AppError> {
+    let tagged = inputs.into_iter().map(|input| (input, None)).collect();
+    create_proposal_batch(store, clock, source, rationale, tagged).await
+}
+
+pub(crate) async fn create_proposal_batch(
+    store: &impl ProposalStore,
+    clock: &impl Clock,
+    source: ProposalSource,
+    rationale: &str,
+    inputs: Vec<(DraftInput, Option<String>)>,
+) -> Result<CreatedProposalBatch, AppError> {
     let rationale = sanitize_rationale(rationale)?;
     if inputs.is_empty() || inputs.len() > MAX_PROPOSAL_BATCH_DRAFTS {
         return Err(AppError::InvalidQuery(format!(
@@ -511,7 +567,7 @@ pub async fn create_proposals(
     let now = stored_timestamp(clock.now());
     let batch_id = Uuid::new_v4();
     let mut proposals = Vec::with_capacity(inputs.len());
-    for (position, input) in inputs.into_iter().enumerate() {
+    for (position, (input, reconciliation_fingerprint)) in inputs.into_iter().enumerate() {
         let ord = batch_ord(position)?;
         let (draft, warnings) =
             normalize_draft(input, source).map_err(|rejection| AppError::ProposalRejected {
@@ -531,6 +587,7 @@ pub async fn create_proposals(
             warnings,
             status: ProposalStatus::Pending,
             resulting_seq: None,
+            reconciliation_fingerprint,
         });
     }
     store.insert_proposals(&proposals).await?;

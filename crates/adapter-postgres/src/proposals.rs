@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use chrono::{DateTime, Utc};
 use ledger_app::{
     AppError, ApprovedProposalBatch, Proposal, ProposalBatch, ProposalBatchCursor,
@@ -16,14 +18,23 @@ use crate::{
 macro_rules! select_proposals {
     () => {
         "SELECT id, batch_id, batch_ord, created_at, updated_at, decided_at, source, \
-         draft::text AS draft, rationale, warnings::text AS warnings, status, resulting_seq \
-         FROM proposals "
+         draft::text AS draft, rationale, warnings::text AS warnings, status, resulting_seq, \
+         reconciliation_fingerprint FROM proposals "
     };
 }
 
 const INSERT_PROPOSAL: &str = "INSERT INTO proposals (id, batch_id, batch_ord, created_at, \
-     updated_at, decided_at, source, draft, rationale, warnings, status, resulting_seq) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::jsonb, $11, $12)";
+     updated_at, decided_at, source, draft, rationale, warnings, status, resulting_seq, \
+     reconciliation_fingerprint) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, \
+     $10::jsonb, $11, $12, $13)";
+
+const SELECT_PENDING_RECONCILIATION: &str = "SELECT DISTINCT ON (reconciliation_fingerprint) \
+     reconciliation_fingerprint, batch_id FROM proposals \
+     WHERE status = 'PENDING' AND reconciliation_fingerprint = ANY($1) \
+     ORDER BY reconciliation_fingerprint, created_at, batch_id";
+
+const LOCK_RECONCILIATION_FINGERPRINT: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
 
 const SELECT_PROPOSAL: &str = concat!(select_proposals!(), "WHERE id = $1");
 
@@ -62,8 +73,8 @@ const UPDATE_PENDING_DRAFT: &str = concat!(
     "WITH updated AS (UPDATE proposals SET draft = $2::jsonb, warnings = $3::jsonb, \
      updated_at = $4 WHERE id = $1 AND status = 'PENDING' RETURNING *) ",
     "SELECT id, batch_id, batch_ord, created_at, updated_at, decided_at, source, \
-     draft::text AS draft, rationale, warnings::text AS warnings, status, resulting_seq \
-     FROM updated"
+     draft::text AS draft, rationale, warnings::text AS warnings, status, resulting_seq, \
+     reconciliation_fingerprint FROM updated"
 );
 
 const REJECT_BATCH: &str = "UPDATE proposals SET status = 'REJECTED', decided_at = $2, \
@@ -98,6 +109,9 @@ fn proposal_from_row(row: &PgRow) -> Result<Proposal, AppError> {
         status: ProposalStatus::from_code(&status)
             .ok_or_else(|| AppError::Store(format!("status usulan tidak dikenal: {status}")))?,
         resulting_seq: resulting_seq.map(from_database_seq).transpose()?,
+        reconciliation_fingerprint: row
+            .try_get("reconciliation_fingerprint")
+            .map_err(store_error)?,
     })
 }
 
@@ -130,6 +144,29 @@ async fn locked_pending_batch(
 impl ProposalStore for PostgresLedgerStore {
     async fn insert_proposals(&self, proposals: &[Proposal]) -> Result<(), AppError> {
         let mut transaction = self.pool.begin().await.map_err(database_error)?;
+        let fingerprints: BTreeSet<&str> = proposals
+            .iter()
+            .filter_map(|proposal| proposal.reconciliation_fingerprint.as_deref())
+            .collect();
+        if !fingerprints.is_empty() {
+            for fingerprint in &fingerprints {
+                sqlx::query(LOCK_RECONCILIATION_FINGERPRINT)
+                    .bind(*fingerprint)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(database_error)?;
+            }
+            let wanted: Vec<&str> = fingerprints.into_iter().collect();
+            let rows = sqlx::query(SELECT_PENDING_RECONCILIATION)
+                .bind(&wanted)
+                .fetch_all(&mut *transaction)
+                .await
+                .map_err(database_error)?;
+            if let Some(row) = rows.first() {
+                let id: Uuid = row.try_get("batch_id").map_err(store_error)?;
+                return Err(AppError::ProposalConflict { id });
+            }
+        }
         for proposal in proposals {
             sqlx::query(INSERT_PROPOSAL)
                 .bind(proposal.id)
@@ -144,6 +181,7 @@ impl ProposalStore for PostgresLedgerStore {
                 .bind(json_text(&proposal.warnings)?)
                 .bind(proposal.status.as_code())
                 .bind(proposal.resulting_seq.map(to_database_seq).transpose()?)
+                .bind(proposal.reconciliation_fingerprint.as_deref())
                 .execute(&mut *transaction)
                 .await
                 .map_err(database_error)?;
@@ -319,5 +357,28 @@ impl ProposalStore for PostgresLedgerStore {
             events,
             proposals: proposals_from_rows(&rows)?,
         })
+    }
+
+    async fn pending_reconciliation_batches(
+        &self,
+        fingerprints: &[String],
+    ) -> Result<BTreeMap<String, Uuid>, AppError> {
+        if fingerprints.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let rows = sqlx::query(SELECT_PENDING_RECONCILIATION)
+            .bind(fingerprints)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(database_error)?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    row.try_get::<String, _>("reconciliation_fingerprint")
+                        .map_err(store_error)?,
+                    row.try_get::<Uuid, _>("batch_id").map_err(store_error)?,
+                ))
+            })
+            .collect()
     }
 }
