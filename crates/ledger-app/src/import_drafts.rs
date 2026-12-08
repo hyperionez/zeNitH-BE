@@ -27,8 +27,8 @@ pub const MAX_CSV_COLUMNS: usize = 64;
 
 const MAX_MAPPING_TOKENS: u32 = 512;
 const MAX_SCREENSHOT_TOKENS: u32 = 4096;
-const USD_QUOTES: [&str; 4] = ["USDT", "USDC", "FDUSD", "USD"];
-const UTF8_BOM: &str = "\u{feff}";
+pub(crate) const USD_QUOTES: [&str; 4] = ["USDT", "USDC", "FDUSD", "USD"];
+pub(crate) const UTF8_BOM: &str = "\u{feff}";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,7 +105,7 @@ impl fmt::Display for ImportFailure {
     }
 }
 
-fn import_error(code: ImportErrorCode) -> AppError {
+pub(crate) fn import_error(code: ImportErrorCode) -> AppError {
     AppError::Import(ImportFailure::new(code))
 }
 
@@ -151,7 +151,10 @@ struct CsvTable {
     rows: Vec<Vec<String>>,
 }
 
-fn parse_records(text: &str) -> Result<Vec<Vec<String>>, ImportErrorCode> {
+pub(crate) fn parse_records(
+    text: &str,
+    max_rows: usize,
+) -> Result<Vec<Vec<String>>, ImportErrorCode> {
     let mut records = Vec::new();
     let mut record = Vec::new();
     let mut field = String::new();
@@ -163,7 +166,7 @@ fn parse_records(text: &str) -> Result<Vec<Vec<String>>, ImportErrorCode> {
         if finished.iter().any(|cell| !cell.trim().is_empty()) {
             records.push(finished);
         }
-        if records.len() > MAX_IMPORT_ROWS + 1 {
+        if records.len() > max_rows + 1 {
             return Err(ImportErrorCode::CsvTooManyRows);
         }
         Ok(())
@@ -206,7 +209,7 @@ fn read_table(bytes: &[u8]) -> Result<CsvTable, AppError> {
     }
     let text = std::str::from_utf8(bytes).map_err(|_| import_error(ImportErrorCode::CsvNotUtf8))?;
     let text = text.strip_prefix(UTF8_BOM).unwrap_or(text);
-    let mut records = parse_records(text).map_err(import_error)?;
+    let mut records = parse_records(text, MAX_IMPORT_ROWS).map_err(import_error)?;
     if records.len() < 2 {
         return Err(import_error(ImportErrorCode::CsvEmpty));
     }
@@ -221,7 +224,7 @@ fn read_table(bytes: &[u8]) -> Result<CsvTable, AppError> {
     })
 }
 
-fn normalize_header(header: &str) -> String {
+pub(crate) fn normalize_header(header: &str) -> String {
     header
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -229,7 +232,7 @@ fn normalize_header(header: &str) -> String {
         .to_lowercase()
 }
 
-fn find_column(headers: &[String], names: &[&str]) -> Option<usize> {
+pub(crate) fn find_column(headers: &[String], names: &[&str]) -> Option<usize> {
     names
         .iter()
         .find_map(|name| headers.iter().position(|header| header == name))
@@ -304,7 +307,11 @@ fn preset_map(preset: CsvPreset, headers: &[String]) -> Option<ColumnMap> {
     }
 }
 
-fn row_error(row: u32, column: Option<&str>, code: ImportRowErrorCode) -> ImportRowError {
+pub(crate) fn row_error(
+    row: u32,
+    column: Option<&str>,
+    code: ImportRowErrorCode,
+) -> ImportRowError {
     ImportRowError {
         row,
         column: column.map(str::to_string),
@@ -325,7 +332,7 @@ fn strip_known_unit<'a>(text: &'a str, candidates: &[String]) -> Option<(&'a str
         .max_by_key(|(_, unit)| unit.len())
 }
 
-fn split_unit<'a>(text: &'a str, candidates: &[String]) -> (&'a str, Option<String>) {
+pub(crate) fn split_unit<'a>(text: &'a str, candidates: &[String]) -> (&'a str, Option<String>) {
     let trimmed = text.trim();
     if let Some((number, unit)) = strip_known_unit(trimmed, candidates) {
         return (number, Some(unit));
@@ -345,7 +352,7 @@ fn split_unit<'a>(text: &'a str, candidates: &[String]) -> (&'a str, Option<Stri
     )
 }
 
-fn strict_thousands(text: &str) -> Option<String> {
+pub(crate) fn strict_thousands(text: &str) -> Option<String> {
     let (sign, unsigned) = match text.strip_prefix('-') {
         Some(rest) => ("-", rest),
         None => ("", text),
@@ -372,7 +379,7 @@ fn strict_thousands(text: &str) -> Option<String> {
     })
 }
 
-fn parse_amount(text: &str) -> Result<Decimal, ImportRowErrorCode> {
+pub(crate) fn parse_amount(text: &str) -> Result<Decimal, ImportRowErrorCode> {
     let trimmed = text.trim();
     let cleaned = if trimmed.contains(',') {
         strict_thousands(trimmed).ok_or(ImportRowErrorCode::InvalidNumber)?
@@ -386,7 +393,7 @@ fn parse_amount(text: &str) -> Result<Decimal, ImportRowErrorCode> {
     Ok(value)
 }
 
-fn parse_timestamp(text: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn parse_timestamp(text: &str) -> Option<DateTime<Utc>> {
     let trimmed = text.trim();
     if let Ok(parsed) = DateTime::parse_from_rfc3339(trimmed) {
         return Some(parsed.with_timezone(&Utc));
@@ -419,7 +426,7 @@ fn split_pair(pair: &str) -> Option<String> {
     (!base.is_empty()).then(|| base.to_string())
 }
 
-fn cell(row: &[String], column: Option<usize>) -> Option<&str> {
+pub(crate) fn cell(row: &[String], column: Option<usize>) -> Option<&str> {
     column
         .and_then(|index| row.get(index))
         .map(|value| value.trim())
@@ -619,7 +626,7 @@ fn parse_row(
     Ok(input)
 }
 
-fn spreadsheet_row(index: usize) -> u32 {
+pub(crate) fn spreadsheet_row(index: usize) -> u32 {
     u32::try_from(index).map_or(u32::MAX, |index| index.saturating_add(2))
 }
 
