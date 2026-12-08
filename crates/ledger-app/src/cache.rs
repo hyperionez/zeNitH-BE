@@ -8,6 +8,10 @@ use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
 use crate::categories::{AssetCategory, CategoryOrigin, CategoryStore, StoredCategory};
+use crate::exchange::{
+    ExchangeFill, ExchangeFillStore, ExchangeId, ExchangeSyncCursor, ReconciliationResolution,
+    ReconciliationResolutionStore, ReconciliationRevision, WalletBalanceSnapshot,
+};
 use crate::llm::{CachedAnswer, LlmCacheStore, LlmCall, LlmCallStore, LlmTelemetry};
 use crate::market::{
     HourRange, HourlyClose, PriceInterval, PricePoint, PriceStore, Settings, SettingsStore,
@@ -205,6 +209,78 @@ impl<S: ProposalStore> ProposalStore for CachedLedgerStore<S> {
             .approve_batch_with(batch_id, decided_at, build_events)
             .await;
         self.clear_after(approved).await
+    }
+
+    async fn pending_reconciliation_batches(
+        &self,
+        fingerprints: &[String],
+    ) -> Result<BTreeMap<String, Uuid>, AppError> {
+        self.inner
+            .pending_reconciliation_batches(fingerprints)
+            .await
+    }
+}
+
+impl<S: ExchangeFillStore> ExchangeFillStore for CachedLedgerStore<S> {
+    async fn insert_fills(&self, fills: &[ExchangeFill]) -> Result<u64, AppError> {
+        self.inner.insert_fills(fills).await
+    }
+
+    async fn load_fills(
+        &self,
+        exchange: Option<ExchangeId>,
+        from: Option<DateTime<Utc>>,
+        to: Option<DateTime<Utc>>,
+    ) -> Result<Vec<ExchangeFill>, AppError> {
+        self.inner.load_fills(exchange, from, to).await
+    }
+
+    async fn upsert_sync_cursor(&self, cursor: &ExchangeSyncCursor) -> Result<(), AppError> {
+        self.inner.upsert_sync_cursor(cursor).await
+    }
+
+    async fn load_sync_cursors(
+        &self,
+        exchange: Option<ExchangeId>,
+    ) -> Result<Vec<ExchangeSyncCursor>, AppError> {
+        self.inner.load_sync_cursors(exchange).await
+    }
+
+    async fn save_balance_snapshot(
+        &self,
+        snapshot: &WalletBalanceSnapshot,
+    ) -> Result<(), AppError> {
+        self.inner.save_balance_snapshot(snapshot).await
+    }
+
+    async fn latest_balance_snapshots(
+        &self,
+        exchange: Option<ExchangeId>,
+    ) -> Result<Vec<WalletBalanceSnapshot>, AppError> {
+        self.inner.latest_balance_snapshots(exchange).await
+    }
+
+    async fn reconciliation_revision(&self) -> Result<ReconciliationRevision, AppError> {
+        self.inner.reconciliation_revision().await
+    }
+}
+
+impl<S: ReconciliationResolutionStore> ReconciliationResolutionStore for CachedLedgerStore<S> {
+    async fn load_resolutions(
+        &self,
+    ) -> Result<BTreeMap<String, ReconciliationResolution>, AppError> {
+        self.inner.load_resolutions().await
+    }
+
+    async fn upsert_resolution(
+        &self,
+        resolution: &ReconciliationResolution,
+    ) -> Result<(), AppError> {
+        self.inner.upsert_resolution(resolution).await
+    }
+
+    async fn delete_resolution(&self, finding_fingerprint: &str) -> Result<bool, AppError> {
+        self.inner.delete_resolution(finding_fingerprint).await
     }
 }
 
