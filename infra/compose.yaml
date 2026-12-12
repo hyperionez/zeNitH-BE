@@ -1,6 +1,8 @@
 services:
   db:
-    image: pgvector/pgvector:pg18
+    build:
+      context: ./postgres
+    image: zenith-ledger-db:pg18-pgsearch-0.27.1
     container_name: ledger-db
     restart: unless-stopped
     environment:
@@ -17,5 +19,30 @@ services:
       timeout: 5s
       retries: 5
 
+  ml-worker:
+    image: ghcr.io/hyperionez/zenith-ml:${ML_TAG:-}
+    profiles: ["ml"]
+    container_name: ledger-ml
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${ML_WORKER_PORT:-8765}:8765"
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB:?}
+      PGUSER: ${ML_POSTGRES_USER:-ledger_ml}
+      PGPASSWORD: ${ML_POSTGRES_PASSWORD:-}
+      GEMINI_API_KEY: ${ML_GEMINI_API_KEY:-}
+      RAG_LLM_BILLING_TIER: ${RAG_LLM_BILLING_TIER:-free}
+      RAG_DATABASE_CLASS: ${RAG_DATABASE_CLASS:-real}
+      RAG_KNOWLEDGE_DIR: /knowledge
+    volumes:
+      - ml-models:/models
+      - ${KNOWLEDGE_DIR:-../../knowledge}:/knowledge:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
 volumes:
   ledger-pgdata:
+  ml-models:
