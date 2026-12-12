@@ -13,3 +13,4 @@ CREATE DATABASE :"demo_database" OWNER :"demo_role";
 REVOKE CONNECT, TEMPORARY ON DATABASE :"demo_database" FROM PUBLIC;
 \connect :"demo_database"
 CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pg_search;
