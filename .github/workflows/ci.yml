@@ -12,24 +12,31 @@ permissions:
 jobs:
   rust:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: pgvector/pgvector:pg18
-        env:
-          POSTGRES_USER: ledger
-          POSTGRES_PASSWORD: ledger
-          POSTGRES_DB: ledger
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U ledger -d ledger"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Start postgres with pg_search
+        run: |
+          docker build --tag zenith-ledger-db:ci infra/postgres
+          docker run --detach --name ledger-db \
+            --env POSTGRES_USER=ledger \
+            --env POSTGRES_PASSWORD=ledger \
+            --env POSTGRES_DB=ledger \
+            --publish 127.0.0.1:5432:5432 \
+            --health-cmd "pg_isready -h 127.0.0.1 -U ledger -d ledger" \
+            --health-interval 2s \
+            --health-timeout 5s \
+            --health-retries 30 \
+            zenith-ledger-db:ci
+          for attempt in $(seq 1 60); do
+            if [ "$(docker inspect --format '{{.State.Health.Status}}' ledger-db)" = "healthy" ]; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs ledger-db
+          exit 1
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - run: cargo fmt --all --check
