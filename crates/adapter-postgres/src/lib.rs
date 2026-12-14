@@ -15,6 +15,7 @@ use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{PgConnection, Row};
 
 mod demo;
+mod knowledge;
 mod llm;
 mod proposals;
 mod reconciliation;
