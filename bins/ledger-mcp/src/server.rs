@@ -1,9 +1,9 @@
 use std::io;
 
 use ledger_app::{
-    CategoryStore, Clock, ExchangeFillStore, LedgerReader, LedgerStore, PriceStore, ProposalStore,
-    ReconciliationResolutionStore, SettingsStore, ToolDeclaration, ToolDispatcher, ToolFailureKind,
-    ToolName,
+    CategoryStore, Clock, ExchangeFillStore, KnowledgeSearch, LedgerReader, LedgerStore,
+    PriceStore, ProposalStore, ReconciliationResolutionStore, SettingsStore, ToolDeclaration,
+    ToolDispatcher, ToolFailureKind, ToolName,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncWrite};
@@ -76,11 +76,11 @@ fn unavailable(id: Value, name: &str) -> Value {
     failure(id, INVALID_PARAMS, &format!("tool tidak tersedia: {shown}"))
 }
 
-pub struct Server<'d, 'a, L, P, S, G, R, C, X> {
-    dispatcher: &'d ToolDispatcher<'a, L, P, S, G, R, C, X>,
+pub struct Server<'d, 'a, L, P, S, G, R, C, X, K> {
+    dispatcher: &'d ToolDispatcher<'a, L, P, S, G, R, C, X, K>,
 }
 
-impl<L, P, S, G, R, C, X> Server<'_, '_, L, P, S, G, R, C, X>
+impl<L, P, S, G, R, C, X, K> Server<'_, '_, L, P, S, G, R, C, X, K>
 where
     L: LedgerStore + LedgerReader,
     P: PriceStore,
@@ -89,6 +89,7 @@ where
     R: ProposalStore,
     C: Clock,
     X: ExchangeFillStore + ReconciliationResolutionStore,
+    K: KnowledgeSearch,
 {
     fn tools(&self) -> Value {
         let tools: Vec<Value> = self
@@ -154,10 +155,10 @@ where
     }
 }
 
-pub async fn serve<In, Out, L, P, S, G, R, C, X>(
+pub async fn serve<In, Out, L, P, S, G, R, C, X, K>(
     mut input: In,
     mut output: Out,
-    dispatcher: &ToolDispatcher<'_, L, P, S, G, R, C, X>,
+    dispatcher: &ToolDispatcher<'_, L, P, S, G, R, C, X, K>,
 ) -> io::Result<()>
 where
     In: AsyncBufRead + Unpin,
@@ -169,6 +170,7 @@ where
     R: ProposalStore,
     C: Clock,
     X: ExchangeFillStore + ReconciliationResolutionStore,
+    K: KnowledgeSearch,
 {
     let server = Server { dispatcher };
     loop {

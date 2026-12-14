@@ -82,7 +82,7 @@ async fn quick_prompts_skip_the_canonicalizer() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].model, "main-model");
     assert_eq!(requests[0].effort.as_deref(), Some("low"));
-    assert_eq!(requests[0].tools.len(), 7);
+    assert_eq!(requests[0].tools.len(), 8);
     assert_eq!(
         operations(&portfolio),
         vec![(LlmOperation::Chat, false, LlmCallStatus::Ok)]

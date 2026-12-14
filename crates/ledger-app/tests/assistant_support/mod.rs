@@ -12,8 +12,8 @@ use ledger_app::{
     HourlyClose, InMemoryCategoryStore, InMemoryLedgerStore, InMemoryLlmStore, InMemoryPriceStore,
     InMemoryReconciliationStore, InMemorySettingsStore, LedgerStore, LlmAccess, LlmBillingTier,
     LlmClient, LlmClientError, LlmErrorKind, LlmModels, LlmPart, LlmRequest, LlmResponse,
-    LlmRuntime, LlmUsage, PriceStore, ProposalSource, SaltSource, Settings, Sleeper,
-    ToolCapabilities, ToolDispatcher,
+    LlmRuntime, LlmUsage, NoKnowledgeSearch, PriceStore, ProposalSource, SaltSource, Settings,
+    Sleeper, ToolCapabilities, ToolDispatcher,
 };
 use ledger_core::EventType;
 use ledger_hash::Hash;
@@ -329,6 +329,26 @@ impl Portfolio {
         InMemoryLedgerStore,
         FixedClock,
         InMemoryReconciliationStore,
+        NoKnowledgeSearch,
+    > {
+        self.dispatcher_with_knowledge(&NoKnowledgeSearch, capabilities, proposal_source)
+    }
+
+    pub fn dispatcher_with_knowledge<'a, K>(
+        &'a self,
+        knowledge: &'a K,
+        capabilities: ToolCapabilities,
+        proposal_source: ProposalSource,
+    ) -> ToolDispatcher<
+        'a,
+        InMemoryLedgerStore,
+        InMemoryPriceStore,
+        InMemorySettingsStore,
+        InMemoryCategoryStore,
+        InMemoryLedgerStore,
+        FixedClock,
+        InMemoryReconciliationStore,
+        K,
     > {
         ToolDispatcher {
             ledger: &self.ledger,
@@ -338,6 +358,7 @@ impl Portfolio {
             proposals: &self.ledger,
             clock: &self.clock,
             reconciliation: &self.reconciliation,
+            knowledge,
             capabilities,
             proposal_source,
         }

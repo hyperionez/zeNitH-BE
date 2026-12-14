@@ -1,5 +1,6 @@
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use chrono::{DateTime, NaiveDate, Timelike, Utc};
@@ -15,6 +16,7 @@ use crate::exchange::{
     ReconciliationResolution, ReconciliationResolutionStore, ReconciliationRevision,
     WalletBalanceSnapshot,
 };
+use crate::knowledge::KnowledgeIndexStore;
 use crate::llm::{CachedAnswer, LlmCacheStore, LlmCall, LlmCallStatus, LlmCallStore, LlmTelemetry};
 use crate::market::{
     validate_asset_symbol, HourRange, HourlyClose, PriceInterval, PricePoint, PriceStore, Settings,
@@ -585,6 +587,20 @@ pub struct InMemoryReconciliationStore {
     cursors: Mutex<Vec<ExchangeSyncCursor>>,
     snapshots: Mutex<Vec<WalletBalanceSnapshot>>,
     resolutions: Mutex<BTreeMap<String, ReconciliationResolution>>,
+    knowledge_index_version: AtomicU64,
+}
+
+impl InMemoryReconciliationStore {
+    pub fn set_knowledge_index_version(&self, version: u64) {
+        self.knowledge_index_version
+            .store(version, Ordering::SeqCst);
+    }
+}
+
+impl KnowledgeIndexStore for InMemoryReconciliationStore {
+    async fn knowledge_index_version(&self) -> Result<u64, AppError> {
+        Ok(self.knowledge_index_version.load(Ordering::SeqCst))
+    }
 }
 
 impl ExchangeFillStore for InMemoryReconciliationStore {

@@ -9,8 +9,10 @@ use common::{connect_as_runtime_role, TestDatabase};
 use ledger_app::{
     record_event, AccountScope, CachedLedgerStore, EventDraft, ExchangeFill, ExchangeFillStore,
     ExchangeId, FillKind, InMemoryCategoryStore, InMemoryLedgerStore, InMemoryPriceStore,
-    InMemoryReconciliationStore, InMemorySettingsStore, IngestChannel, OsSaltSource,
-    ProposalSource, SystemClock, ToolCapabilities, ToolDispatcher, TradeSide,
+    InMemoryReconciliationStore, InMemorySettingsStore, IngestChannel, KnowledgeChunk,
+    KnowledgeDocType, KnowledgeError, KnowledgeQuery, KnowledgeResult, KnowledgeSearch,
+    KnowledgeStatus, NoKnowledgeSearch, OsSaltSource, ProposalSource, SystemClock,
+    ToolCapabilities, ToolDispatcher, TradeSide,
 };
 use ledger_core::EventType;
 use ledger_mcp::{
@@ -44,6 +46,16 @@ impl Memory {
     }
 
     async fn run(&self, capabilities: ToolCapabilities, input: &str) -> Vec<Value> {
+        self.run_with_knowledge(&NoKnowledgeSearch, capabilities, input)
+            .await
+    }
+
+    async fn run_with_knowledge<K: KnowledgeSearch>(
+        &self,
+        knowledge: &K,
+        capabilities: ToolCapabilities,
+        input: &str,
+    ) -> Vec<Value> {
         let dispatcher = ToolDispatcher {
             ledger: &self.ledger,
             prices: &self.prices,
@@ -52,6 +64,7 @@ impl Memory {
             proposals: &self.ledger,
             clock: &SystemClock,
             reconciliation: &self.reconciliation,
+            knowledge,
             capabilities,
             proposal_source: ProposalSource::Mcp,
         };
@@ -59,8 +72,8 @@ impl Memory {
     }
 }
 
-async fn run_raw<L, P, S, G, R, C, X>(
-    dispatcher: &ToolDispatcher<'_, L, P, S, G, R, C, X>,
+async fn run_raw<L, P, S, G, R, C, X, K>(
+    dispatcher: &ToolDispatcher<'_, L, P, S, G, R, C, X, K>,
     input: &[u8],
 ) -> Vec<Value>
 where
@@ -71,6 +84,7 @@ where
     R: ledger_app::ProposalStore,
     C: ledger_app::Clock,
     X: ledger_app::ExchangeFillStore + ledger_app::ReconciliationResolutionStore,
+    K: KnowledgeSearch,
 {
     let mut output = Vec::new();
     serve(input, &mut output, dispatcher)
@@ -154,7 +168,7 @@ fn draft(
 }
 
 #[tokio::test]
-async fn the_handshake_lists_exactly_the_seven_tools_with_annotations() {
+async fn the_handshake_lists_exactly_the_eight_tools_with_annotations() {
     let memory = Memory::new();
     let frames = memory
         .run(
@@ -184,7 +198,8 @@ async fn the_handshake_lists_exactly_the_seven_tools_with_annotations() {
             "get_events",
             "simulate_rebalance",
             "propose_events",
-            "get_reconciliation_diff"
+            "get_reconciliation_diff",
+            "search_knowledge"
         ]
     );
     for tool in frames[1]["result"]["tools"]
@@ -235,8 +250,9 @@ async fn read_only_mode_hides_and_refuses_propose_events() {
         .await;
 
     let names = tool_names(&frames[1]);
-    assert_eq!(names.len(), 6);
+    assert_eq!(names.len(), 7);
     assert!(names.iter().any(|name| name == "get_reconciliation_diff"));
+    assert!(names.iter().any(|name| name == "search_knowledge"));
     assert!(!names.iter().any(|name| name == "propose_events"));
     assert_eq!(frames[2]["id"], 3);
     assert_eq!(error_code(&frames[2]), INVALID_PARAMS);
@@ -419,6 +435,7 @@ async fn tools_run_against_postgres_and_propose_only_writes_proposals() {
         proposals: &store,
         clock: &SystemClock,
         reconciliation: &store,
+        knowledge: &NoKnowledgeSearch,
         capabilities: ToolCapabilities::full(),
         proposal_source: ProposalSource::Mcp,
     };
@@ -504,6 +521,7 @@ async fn store_failures_never_leak_connection_details() {
         proposals: &store,
         clock: &SystemClock,
         reconciliation: &store,
+        knowledge: &NoKnowledgeSearch,
         capabilities: ToolCapabilities::full(),
         proposal_source: ProposalSource::Mcp,
     };
@@ -692,4 +710,68 @@ async fn get_reconciliation_diff_works_in_read_only_mcp_without_leaking_raw_json
     assert_eq!(finding["exchange"], "bybit");
     assert_eq!(finding["asset"], "ETH");
     assert_eq!(finding["proposable"], true);
+}
+
+struct StubKnowledgeSearch {
+    result: KnowledgeResult,
+}
+
+impl KnowledgeSearch for StubKnowledgeSearch {
+    async fn search(&self, _query: &KnowledgeQuery) -> Result<KnowledgeResult, KnowledgeError> {
+        Ok(self.result.clone())
+    }
+}
+
+#[tokio::test]
+async fn search_knowledge_works_in_read_only_mcp_and_returns_passages() {
+    let memory = Memory::new();
+    let written_at = Utc
+        .with_ymd_and_hms(2026, 6, 10, 8, 0, 0)
+        .single()
+        .unwrap_or_else(|| panic!("tanggal tidak sah"));
+    let stub = StubKnowledgeSearch {
+        result: KnowledgeResult {
+            status: KnowledgeStatus::Ok,
+            cached: false,
+            index_version: 2,
+            attempts: 1,
+            chunks: vec![KnowledgeChunk {
+                chunk_id: uuid::Uuid::new_v4(),
+                doc_id: uuid::Uuid::new_v4(),
+                title: "Bitcoin Thesis".to_string(),
+                source_path: "thesis/btc.md".to_string(),
+                doc_type: KnowledgeDocType::Thesis,
+                asset: Some("BTC".to_string()),
+                written_at,
+                section: "Supply".to_string(),
+                content: "Halving lowers issuance.".to_string(),
+                score: 0.8754,
+            }],
+            best_score: Some(0.8754),
+            suggestion: None,
+        },
+    };
+
+    let call_frame = call(
+        11,
+        "search_knowledge",
+        json!({ "query": "halving supply", "doc_types": ["thesis"], "asset": "btc" }),
+    );
+    let frames = memory
+        .run_with_knowledge(
+            &stub,
+            ToolCapabilities::read_only(),
+            &lines(&[INITIALIZE, INITIALIZED, &call_frame]),
+        )
+        .await;
+
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[1]["id"], 11);
+    assert_eq!(frames[1]["result"]["isError"], false);
+    let structured = &frames[1]["result"]["structuredContent"];
+    assert_eq!(structured, &tool_payload(&frames[1]));
+    assert_eq!(structured["status"], "ok");
+    assert_eq!(structured["index_version"], 2);
+    assert_eq!(structured["passages"][0]["title"], "Bitcoin Thesis");
+    assert_eq!(structured["passages"][0]["relevance"], "0.875");
 }

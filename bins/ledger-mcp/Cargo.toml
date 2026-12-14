@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+adapter-mlworker.workspace = true
 adapter-postgres.workspace = true
 adapter-secrets.workspace = true
 ledger-app.workspace = true

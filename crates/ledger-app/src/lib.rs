@@ -21,6 +21,7 @@ mod exchange_csv;
 mod exposure;
 mod import_drafts;
 mod in_memory;
+mod knowledge;
 mod llm;
 mod market;
 mod news;
@@ -85,6 +86,12 @@ pub use in_memory::{
     InMemoryCategoryStore, InMemoryLedgerStore, InMemoryLlmStore, InMemoryPriceStore,
     InMemoryReconciliationStore, InMemorySettingsStore,
 };
+pub use knowledge::{
+    KnowledgeChunk, KnowledgeDocType, KnowledgeError, KnowledgeErrorKind, KnowledgeIndexStore,
+    KnowledgeQuery, KnowledgeResult, KnowledgeSearch, KnowledgeStatus, KnowledgeSuggestion,
+    NoKnowledgeSearch, DEFAULT_KNOWLEDGE_TOP_K, MAX_KNOWLEDGE_ASSET_CHARS,
+    MAX_KNOWLEDGE_QUERY_CHARS, MAX_KNOWLEDGE_TOP_K,
+};
 pub use llm::{
     check_llm_privacy, clear_llm_cache, llm_telemetry, CachedAnswer, DatabaseClass, FinishReason,
     LlmAccess, LlmBillingTier, LlmCacheStore, LlmCall, LlmCallStatus, LlmCallStore, LlmClient,
@@ -148,8 +155,9 @@ pub use risk::{
 pub use simulate::MAX_SIMULATED_TRADES;
 pub use system::{OsSaltSource, SystemClock, SystemSleeper};
 pub use tools::{
-    ToolCapabilities, ToolCitation, ToolDispatcher, ToolFailure, ToolFailureKind, ToolName,
-    ToolOutcome, DEFAULT_TOOL_EVENT_PAGE_SIZE, MAX_PROPOSE_DRAFTS, MAX_TOOL_EVENT_PAGE_SIZE,
+    KnowledgeCitation, ToolCapabilities, ToolCitation, ToolDispatcher, ToolFailure,
+    ToolFailureKind, ToolName, ToolOutcome, DEFAULT_TOOL_EVENT_PAGE_SIZE, MAX_PROPOSE_DRAFTS,
+    MAX_TOOL_EVENT_PAGE_SIZE,
 };
 pub use use_cases::{
     current_state, event_detail, health, ledger_summary, list_events, preview_event,

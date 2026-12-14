@@ -40,7 +40,8 @@ fn every_tool_has_a_schema_and_only_propose_events_writes() {
             "get_events",
             "simulate_rebalance",
             "propose_events",
-            "get_reconciliation_diff"
+            "get_reconciliation_diff",
+            "search_knowledge"
         ]
     );
     for tool in ToolName::ALL {
@@ -51,11 +52,12 @@ fn every_tool_has_a_schema_and_only_propose_events_writes() {
         assert_eq!(tool.is_read_only(), tool != ToolName::ProposeEvents);
         assert_eq!(ToolName::from_name(tool.as_str()), Some(tool));
     }
-    assert_eq!(ToolCapabilities::full().tools().len(), 7);
+    assert_eq!(ToolCapabilities::full().tools().len(), 8);
     let read_only = ToolCapabilities::read_only().tools();
-    assert_eq!(read_only.len(), 6);
+    assert_eq!(read_only.len(), 7);
     assert!(!read_only.contains(&ToolName::ProposeEvents));
     assert!(read_only.contains(&ToolName::GetReconciliationDiff));
+    assert!(read_only.contains(&ToolName::SearchKnowledge));
 }
 
 #[tokio::test]

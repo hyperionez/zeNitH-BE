@@ -35,6 +35,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "adapter-mlworker"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "ledger-app",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "adapter-news"
 version = "0.1.0"
 dependencies = [
@@ -1476,6 +1490,7 @@ dependencies = [
 name = "ledger-mcp"
 version = "0.1.0"
 dependencies = [
+ "adapter-mlworker",
  "adapter-postgres",
  "adapter-secrets",
  "chrono",

@@ -1,6 +1,7 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
+use adapter_mlworker::MlWorkerClient;
 use adapter_postgres::PostgresLedgerStore;
 use adapter_secrets::{CredentialStore, ExposeSecret};
 use ledger_app::{
@@ -90,6 +91,7 @@ async fn run() -> Result<(), String> {
     } else {
         ToolCapabilities::full()
     };
+    let knowledge = MlWorkerClient::from_environment().map_err(|error| error.to_string())?;
     let dispatcher = ToolDispatcher {
         ledger: &store,
         prices: &store,
@@ -98,6 +100,7 @@ async fn run() -> Result<(), String> {
         proposals: &store,
         clock: &SystemClock,
         reconciliation: &store,
+        knowledge: &knowledge,
         capabilities,
         proposal_source: ProposalSource::Mcp,
     };

@@ -11,6 +11,7 @@ members = [
     "crates/backup",
     "crates/adapter-gemini",
     "crates/adapter-exchanges",
+    "crates/adapter-mlworker",
     "bins/ledger-import",
     "bins/ledger-migrate",
     "bins/ledger-restore",
@@ -55,6 +56,7 @@ ledger-core = { path = "crates/ledger-core" }
 ledger-hash = { path = "crates/ledger-hash" }
 ledger-app = { path = "crates/ledger-app" }
 adapter-postgres = { path = "crates/adapter-postgres" }
+adapter-mlworker = { path = "crates/adapter-mlworker" }
 backup = { path = "crates/backup" }
 adapter-secrets = { path = "crates/adapter-secrets" }
 
