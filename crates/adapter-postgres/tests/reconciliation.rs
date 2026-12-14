@@ -70,7 +70,7 @@ async fn migration_0011_round_trips_fills_dedup_cursors_snapshots_and_revision()
 
     let outcome = tokio::spawn(async move {
         let versions = store.applied_versions().await.unwrap();
-        assert_eq!(versions, (1..=11).collect::<Vec<_>>());
+        assert_eq!(versions, (1..=13).collect::<Vec<_>>());
 
         let index_exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE indexname = 'proposals_pending_recon_fp_idx')",
