@@ -1,202 +1,257 @@
-<!-- # zeNitH-BE
+# zeNitH-BE
 
-Backend Rust untuk **zeNitH**, ledger portofolio crypto yang riwayatnya bisa dibuktikan tidak pernah diubah.
+[![ci](https://github.com/hyperionez/zeNitH-BE/actions/workflows/ci.yml/badge.svg)](https://github.com/hyperionez/zeNitH-BE/actions/workflows/ci.yml)
+![Rust 1.100](https://img.shields.io/badge/rust-1.100-orange)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
-## Gambaran app akhir
+The Rust core of **zeNitH**, a desktop crypto portfolio ledger whose history can be proven to have never been altered.
 
-zeNitH adalah aplikasi desktop (Tauri + React) yang dipakai sehari-hari untuk mencatat dan menganalisis portofolio crypto dengan metode average cost, dengan USDT sebagai kas.
+zeNitH records every transaction as an append-only event, rebuilds balances and PnL from scratch with a deterministic replay, and seals the history with a keccak256 hash chain and Merkle proofs. On top of that ledger it provides risk analytics, exchange reconciliation, and an LLM assistant that can read the ledger but never writes to it on its own.
+
+This repository holds the domain logic, use cases, adapters, database migrations, and the shared data contract (`spec/`) that every other zeNitH implementation must match byte for byte.
+
+## Contents
+
+- [Features](#features)
+- [Architecture](#architecture)
+- [Bookkeeping rules](#bookkeeping-rules)
+- [Hashing specification](#hashing-specification)
+- [Getting started](#getting-started)
+- [Configuration](#configuration)
+- [Command-line tools](#command-line-tools)
+- [Backup and restore](#backup-and-restore)
+- [Testing and quality gates](#testing-and-quality-gates)
+- [Security model](#security-model)
+- [Roadmap](#roadmap)
+- [Related repositories](#related-repositories)
+- [License](#license)
+
+## Features
+
+### Tamper-evident ledger
+- **Append-only events.** Deposits, withdrawals, buys, sells, swaps, airdrops, realized gains and losses. No `UPDATE` or `DELETE`: the database rejects them, and corrections are made with a `REVERSAL` event followed by the correct event.
+- **Deterministic replay.** `replay(events) -> state` is a pure function. Cash, positions, cost basis, and realized PnL are always recomputed from the full history, with exact decimal arithmetic and half-even rounding to 8 decimals.
+- **Hash chain and Merkle proofs.** Each event gets a salted leaf hash and a chain hash that locks every earlier event. Batches reduce to a positional Merkle root, and a single record can be proven to belong to a batch without revealing any other record.
+- **Versioned hashing.** Hash v1 and v2 coexist in one unbroken chain. Old events are never re-hashed.
+- **Event preview.** Every new event or reversal can be previewed against a trial replay before it is written.
+
+### Portfolio analytics
+- Summary: cash, contributed capital, realized and unrealized PnL, positions with average cost, and a ledger integrity line (event count, head, chain hash, verification result).
+- Allocation versus target weights, drift, and a rebalance plan.
+- Forward-looking risk from current weights and each asset's price history: annualized return and volatility, max drawdown, Sharpe, Sortino, Calmar, historical VaR and CVaR, beta, correlation, Jensen's alpha, tracking error, information and Treynor ratios, risk contributions, diversification ratio, Herfindahl index, and effective position count.
+- Historical performance: time-weighted return of the real portfolio, return attribution, and coverage reporting for missing prices.
+- Correlation matrix, per-asset market statistics, stress tests, and allocation backtests.
+- Values that cannot be computed are returned as undefined with a reason instead of a misleading number.
+
+### Market data
+- Hourly prices from Binance klines with a CoinGecko fallback, stored in `prices_1h`, plus asset categories from CoinGecko.
+- RSS news feeds (HTTPS only).
+
+### Exchange reconciliation
+- Read-only Bybit client with request signing. Fills, sync cursors, and wallet balance snapshots are stored and matched against the ledger.
+- Differences become correction **proposals** that the user approves or rejects in the app. Nothing reaches the ledger without approval.
+
+### LLM assistant and MCP server
+- The assistant answers questions about the portfolio through read-only tools: `get_summary`, `get_positions`, `get_events`, `get_risk_report`, `simulate_rebalance`, `get_reconciliation_diff`, and `search_knowledge`. The only write tool, `propose_events`, creates proposals that still need user approval.
+- The LLM never does arithmetic. Every number comes from the Rust use cases, and answers cite their sources.
+- Intent-based answer cache, prompt caching, and per-call telemetry (`llm_calls`).
+- `ledger-mcp` exposes the same tools to any MCP client, with a read-only mode.
+- `search_knowledge` retrieves passages from the owner's own notes through the RAG service in `zeNitH-ML`, with an `as_of` filter so answers about the past never use notes written later.
+
+### Operations
+- Encrypted backups (Argon2id + AES-256-GCM) with rotation, and a restore tool that rebuilds into a fresh database and re-verifies the chain.
+- Demo mode with a synthetic dataset, so the app can be shown without real data.
+- Least-privilege database roles: a runtime role, an ML role limited to `rag_*` tables, and a separate role for RAG evaluation.
+
+## Architecture
 
 ```
-Aplikasi desktop (Tauri, jalan lokal)
-├── Frontend React: dashboard, riwayat event, risiko, asisten, persetujuan koreksi, verifikasi
-└── Backend Rust (crate dari repo ini)
-    ├── domain    ledger-core, ledger-hash, analytics      (murni, tanpa I/O)
-    ├── aplikasi  ledger-app: use case + port (trait)
-    └── adapter   Postgres, exchange, HyperEVM, LLM, ml-worker, secret store
+Desktop app (zeNitH-FE, Tauri)
+└── Rust crates from this repository
+    ├── domain       ledger-core, ledger-hash, analytics        pure, no I/O
+    ├── application  ledger-app: use cases and ports (traits)
+    └── adapters     Postgres, prices, exchanges, Gemini, news, ml-worker, secrets
 
-Docker lokal
-├── db         PostgreSQL + pgvector
-└── ml-worker  Python: forecast volatilitas, VaR, regime, anomali, embedding
-
-Di luar laptop
-├── Kontrak LedgerAnchor di HyperEVM testnet
-├── Halaman verifikasi statis
-└── Backup terenkripsi
+Local Docker (infra/compose.yaml)
+├── db         PostgreSQL 18 + pgvector + pg_search
+└── ml-worker  Python service from zeNitH-ML (profile "ml")
 ```
 
-Alur hariannya:
+Ports and adapters: use cases depend only on traits (`LedgerStore`, `PriceStore`, `PriceSource`, `Clock`, `SaltSource`, `KnowledgeSearch`, and others). Every port has an in-memory implementation, so use cases are tested without a database or network.
 
-1. Setiap transaksi dicatat sebagai **event append-only**. Tidak ada UPDATE atau DELETE; koreksi dilakukan dengan event `REVERSAL` lalu event yang benar.
-2. Saldo, posisi, dan PnL selalu dihitung ulang dari nol: `replay(events) -> state`, fungsi murni yang deterministik.
-3. Setiap event diberi hash yang mengunci seluruh riwayat sebelumnya (hash chain). Secara berkala satu batch event diringkas menjadi root Merkle dan di-anchor ke kontrak di HyperEVM.
-4. Siapa pun yang memegang satu record beserta bukti Merkle-nya bisa memverifikasi record itu terhadap chain, tanpa melihat record lain.
-5. Buku dicocokkan dengan data exchange (rekonsiliasi). Asisten LLM menjelaskan selisih dan mengusulkan koreksi, tetapi tidak pernah menghitung angka atau menulis langsung ke ledger.
-6. Model ML memprediksi risiko (volatilitas, VaR terkalibrasi, regime, anomali), bukan arah harga. Forecast di-anchor sebelum periodenya dimulai, sehingga track record forecast bisa dibuktikan tidak disusun ulang.
+```
+crates/
+  ledger-core/        replay, validation, average-cost rules
+  ledger-hash/        canonical payload, keccak256, hash chain, Merkle root and proofs
+  analytics/          return and risk statistics
+  ledger-app/         use cases, ports, assistant, tools, reconciliation, risk, performance
+  adapter-postgres/   stores and migrations
+  adapter-prices/     Binance and CoinGecko prices, asset categories
+  adapter-exchanges/  Bybit read-only client
+  adapter-gemini/     LLM client
+  adapter-news/       RSS feeds
+  adapter-mlworker/   knowledge search client for ml-worker (loopback only)
+  adapter-secrets/    OS credential store
+  backup/             encrypted backup files and rotation
+bins/
+  ledger-migrate/     apply migrations
+  ledger-import/      import events
+  ledger-mcp/         MCP server
+  ledger-restore/     restore a backup into a new database
+  ledger-price-purge/ delete wrong hourly prices for one asset and date range
+infra/                compose, database image, roles and grants
+spec/                 data contract: fixtures, test vectors, schemas, ADRs
+```
 
-## Repo
+## Bookkeeping rules
 
-| Repo | Isi |
-|---|---|
-| `zeNitH-BE` (ini) | Workspace Rust: domain, use case, adapter; kontrak data di `spec/` |
-| `zeNitH-ML` | Oracle Python (implementasi acuan), ml-worker, riset |
-| `zeNitH-FE` | Aplikasi desktop Tauri + React, halaman verifikasi |
-| `zeNitH-CHAIN` | Kontrak Solidity LedgerAnchor (Foundry) |
+Average cost, with USDT as cash. A position stores `(quantity, cost)`, not an average price. USD values are rounded half-even to 8 decimals, once per value, from the exact result.
 
-## Aturan pembukuan
-
-Average cost, USDT = kas. Posisi menyimpan `(quantity, cost)`, bukan harga rata-rata. Nilai USD dibulatkan half-even ke 8 desimal, sekali per nilai, dari hasil hitung eksak.
-
-| Event | Kas | Modal | Posisi | Realized PnL |
+| Event | Cash | Capital | Position | Realized PnL |
 |---|---|---|---|---|
 | DEPOSIT | + amount | + amount | | |
 | WITHDRAW | − amount | − amount | | |
 | BUY | − (amount + fee) | | + qty, + amount | − fee |
-| SELL | + (amount − fee) | | − qty, − cost dilepas | + amount − cost dilepas − fee |
+| SELL | + (amount − fee) | | − qty, − released cost | + amount − released cost − fee |
 | LOSS | − amount | | | − amount |
 | PROFIT | + amount | | | + amount |
 | FIAT_BUY | | + (amount + fee) | + qty, + amount | − fee |
-| FIAT_SELL | | − (amount − fee) | − qty, − cost dilepas | + amount − cost dilepas − fee |
+| FIAT_SELL | | − (amount − fee) | − qty, − released cost | + amount − released cost − fee |
 | AIRDROP | | | + qty, + amount | + amount |
-| COIN_LOSS | | | − qty, − cost dilepas | − cost dilepas |
-| SWAP | | | − qty `asset`, − cost dilepas; + `to_quantity` `to_asset`, + (amount − fee) | + amount − cost dilepas − fee |
-| REVERSAL | event sasarannya dianggap tidak pernah terjadi | | | |
+| COIN_LOSS | | | − qty, − released cost | − released cost |
+| SWAP | | | − qty `asset`, − released cost; + `to_quantity` `to_asset`, + (amount − fee) | + amount − released cost − fee |
+| REVERSAL | the target event is treated as if it never happened | | | |
 
-`amount = quantity × price_usd` untuk semua event yang menyentuh posisi, kecuali SWAP. SWAP menukar koin ke koin pada nilai pasar `amount` (tanpa `price_usd`), dengan `0 ≤ fee < amount`; `asset` dan `to_asset` harus berbeda dan bukan USDT (USDT ↔ koin tetap BUY/SELL). Cost dilepas = `cost × qty_keluar / qty_pegang`; melepas semuanya mengambil seluruh cost. Invariant yang selalu berlaku secara eksak:
+`amount = quantity × price_usd` for every event that touches a position, except SWAP, which exchanges coin for coin at market value `amount` with `0 ≤ fee < amount`. Released cost = `cost × qty_out / qty_held`. The following invariant always holds exactly:
 
 ```
-kas + jumlah cost posisi = modal disetor + realized PnL
+cash + sum of position costs = contributed capital + realized PnL
 ```
 
-## Hashing v1 (stream 0, ledger)
+## Hashing specification
 
 ```
 leaf_hash_n  = keccak256(0x00 || salt_n || canonical_payload_n)
-chain_hash_0 = 32 byte nol
+chain_hash_0 = 32 zero bytes
 chain_hash_n = keccak256(chain_hash_{n-1} || leaf_hash_n)
 node         = keccak256(0x01 || left || right)
 ```
 
-- `canonical_payload`: JSON UTF-8, key terurut, tanpa spasi, non-ASCII tidak di-escape, field kosong ditulis `null`. Field: `v`, `seq`, `event_id`, `type`, `occurred_at`, `recorded_at`, `asset`, `quantity` (18 desimal), `price_usd`, `amount_usd`, `fee_usd` (8 desimal), `source`, `note`, `reverses_seq`.
-- Timestamp UTC dengan format tetap `YYYY-MM-DDTHH:MM:SS.ffffffZ`. Decimal ditulis sebagai string berskala tetap, tanpa `-0`.
-- Salt 32 byte acak per record, sehingga isi record tidak bisa ditebak dari hash-nya.
-- Merkle posisional; node ganjil dinaikkan apa adanya (tidak diduplikasi); batch satu record: root = leaf.
-- Bukti Merkle = daftar hash saudara + bitmask arah (bit i = 1 bila saudara ke-i ada di kiri). Level tanpa saudara tidak menghasilkan elemen bukti.
-- `head_hash` sebuah batch = `chain_hash` pada `seq` terakhir batch itu.
+- Canonical payload: UTF-8 JSON, sorted keys, no whitespace, non-ASCII not escaped, empty fields written as `null`. Timestamps are UTC `YYYY-MM-DDTHH:MM:SS.ffffffZ`; decimals are fixed-scale strings without `-0`.
+- A random 32-byte salt per record keeps record contents unguessable from their hash.
+- Positional Merkle tree; an odd node is promoted unchanged, never duplicated. A proof is a list of sibling hashes plus a direction bitmask.
+- v2 adds `to_asset` and `to_quantity` for SWAP. v1 and v2 events chain together without a reset, and each row is verified with its own version.
 
-Test vector di `spec/test-vectors/stream0-v1.json` wajib dihasilkan byte-per-byte sama oleh setiap implementasi (Rust, Python, TypeScript, Solidity).
+The test vectors in `spec/test-vectors/` must be reproduced byte for byte by every implementation: Rust (this repository, the source of truth), Python (`zeNitH-ML`), TypeScript (`zeNitH-FE`), and Solidity.
 
-## Hashing v2
+## Getting started
 
-Event baru dicatat dengan `hash_version = 2`; event lama tetap `hash_version = 1` dan tidak pernah di-hash ulang. Setiap baris diverifikasi dengan versinya sendiri, dan rantai v1 → v2 bersambung tanpa reset.
+### Prerequisites
+- Rust 1.100 (pinned in `rust-toolchain.toml`)
+- Docker with Compose, for PostgreSQL and the optional ml-worker
 
-- Payload v2 sama dengan v1 ditambah `to_asset` dan `to_quantity` (18 desimal), jadi 16 key terurut, dengan `"v": 2`. Event selain SWAP menulis keduanya `null`.
-- v1 menolak SWAP dan event yang punya `to_asset`/`to_quantity`; versi selain 1 dan 2 ditolak.
-- Test vector `spec/test-vectors/stream0-v2.json` memuat rantai v2 murni dan rantai campuran v1 → v2.
+### Build and test
 
-## Verifikasi
-
-Sebuah paket bukti berisi payload kanonik, salt, daftar saudara, bitmask, stream, dan batch_id. Tiga jalur verifikasi, dari yang paling tidak bergantung pada pemilik ledger:
-
-1. Hitung leaf dari payload dan salt, lalu `eth_call` ke `verifyLeaf` di kontrak.
-2. Halaman verifikasi statis yang menghitung leaf dan root di browser lalu membaca anchor dari kontrak.
-3. Aplikasi desktop.
-
-Yang dijamin: record yang sudah di-anchor tidak bisa diubah, dihapus, disisipi, atau diurutkan ulang tanpa terdeteksi; satu record bisa diverifikasi tanpa membuka record lain; forecast yang di-anchor sebelum periodenya terbukti dibuat lebih dulu.
-
-Yang tidak dijamin: kebenaran isi transaksi (itu tugas rekonsiliasi), record yang belum masuk anchor, pemulihan data dari chain (chain hanya menyimpan hash), dan keabadian testnet.
-
-## Isi repo
-
-```
-crates/
-  ledger-core/       replay, validasi, aturan average cost
-  ledger-hash/       payload kanonik, keccak256, Merkle, bukti
-  ledger-app/        use case + port (LedgerStore, PriceStore, PriceSource, SettingsStore, CategoryStore, CategorySource, Clock, SaltSource)
-  adapter-postgres/  implementasi LedgerStore, PriceStore, SettingsStore, CategoryStore, migration
-  adapter-prices/    harga per jam: Binance klines, fallback CoinGecko; kategori aset dari CoinGecko
-  adapter-mlworker/  klien pencarian catatan (KnowledgeSearch) ke ml-worker di loopback
-  backup/            backup terenkripsi (Argon2id + AES-256-GCM), file dan rotasi
-bins/
-  ledger-restore/    pulihkan backup ke database baru lalu verifikasi chain
-  ledger-price-purge/ hapus harga per jam yang salah untuk satu aset dan rentang
-infra/               compose, roles.sql (sekali), grants.sql (ulang setelah tiap migration)
-spec/
-  fixtures/          kasus replay (ledger-v1, ledger-v2, ledger-v3) dari oracle Python
-  test-vectors/      test vector hashing
-  VERSION            versi kontrak data
-```
-
-## Menjalankan
-
-```
+```sh
+cargo build --workspace
 cargo test --workspace
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-Test Postgres berjalan bila `DATABASE_URL` diisi, misalnya dengan database dari `infra/`:
+Database tests run when `DATABASE_URL` is set:
 
-```
+```sh
 cp infra/.env.example infra/.env
 docker compose -f infra/compose.yaml --env-file infra/.env up -d
 DATABASE_URL=postgres://<user>:<password>@localhost:5432/<db> cargo test --workspace
 ```
 
-Image database dibangun dari `infra/postgres/Dockerfile`: `pgvector/pgvector:pg18` ditambah extension `pg_search` (BM25) versi yang dipin dan checksum-nya diverifikasi. `pg_search` berlisensi AGPL-3.0. Setelah Dockerfile berubah, bangun ulang dengan `up -d --build db`; volume data tetap dipakai.
+The database image is built from `infra/postgres/Dockerfile`: `pgvector/pgvector:pg18` plus a pinned, checksum-verified `pg_search` (BM25) extension. After the Dockerfile changes, rebuild with `docker compose ... up -d --build db`; the data volume is kept.
 
-Layanan `ml-worker` (endpoint embedding di `127.0.0.1:8765`) ada di profil `ml` dan memakai image `zeNitH-ML` dengan tag dari `ML_TAG`:
+### Database roles
 
+```sh
+psql -f infra/roles.sql <db>                                   # once
+psql -v DBNAME=<db> -f infra/grants.sql <db>                   # after every migration
+psql -v ml_password=<password> -f infra/ml-roles.sql <db>      # once, for ml-worker
+psql -v DBNAME=<db> -f infra/ml-grants.sql <db>                # after every migration
 ```
+
+### ml-worker (optional)
+
+```sh
 docker compose -f infra/compose.yaml --env-file infra/.env --profile ml up -d
 ```
 
-Indexing dan pencarian RAG (migration `0012_rag` dan `0013_rag_query`) berjalan di `ml-worker` sebagai role database `ledger_ml` yang hanya boleh membaca dan menulis tabel `rag_*`. Role dibuat sekali dan hak aksesnya diberikan ulang setelah tiap migration, sama seperti role runtime:
+## Configuration
 
-```
-psql -v ml_password=<password> -f infra/ml-roles.sql <db>
-psql -v DBNAME=<db> -f infra/ml-grants.sql <db>
-```
+Settings live in `infra/.env` (template: `infra/.env.example`). Secrets such as database passwords and API keys are kept in the operating system's credential store by the desktop app, never in the repository.
 
-Password yang sama diisi ke `ML_POSTGRES_PASSWORD` di `infra/.env`. Dokumen pengetahuan dibaca read-only dari `KNOWLEDGE_DIR` (default `../../knowledge` relatif ke `infra/`). Kunci Gemini untuk `context_prefix` diisi ke `ML_GEMINI_API_KEY`; gunakan kunci terpisah dengan batas pemakaian sendiri. Prefix hanya dibuat bila `RAG_LLM_BILLING_TIER=paid`, `RAG_DATABASE_CLASS=demo`, atau `RAG_ALLOW_FREE_TIER_ON_REAL=true`. Yang terakhir adalah izin sadar dari pemilik untuk memakai free tier Gemini pada ledger asli: teks yang dikirim boleh ditinjau manusia dan dipakai Google untuk melatih model. Defaultnya `false`.
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | PostgreSQL connection for tools and tests |
+| `ML_WORKER_URL` | ml-worker address, loopback only (default `http://127.0.0.1:8765`) |
+| `ML_TAG` | ml-worker image tag |
+| `ML_POSTGRES_PASSWORD` | password of the `ledger_ml` role |
+| `ML_GEMINI_API_KEY` | Gemini key for RAG context prefixes; use a separate key with its own usage limit |
+| `RAG_LLM_BILLING_TIER` | `free` or `paid` |
+| `RAG_DATABASE_CLASS` | `real` or `demo` |
+| `RAG_ALLOW_FREE_TIER_ON_REAL` | explicit opt-in to send knowledge documents to the Gemini free tier on the real ledger (default `false`) |
+| `KNOWLEDGE_DIR` | folder of knowledge documents, mounted read-only |
 
-```
-docker compose -f infra/compose.yaml --env-file infra/.env --profile ml run --rm ml-worker /app/.venv/bin/python -m ml_worker.rag --dry-run
-```
+## Command-line tools
 
-Evaluasi RAG di `zeNitH-ML` memakai dua database terpisah agar index sungguhan tidak tersentuh. Buat sekali, lalu jalankan migration ke keduanya:
+| Command | Description |
+|---|---|
+| `cargo run -p ledger-migrate` | apply database migrations |
+| `cargo run -p ledger-import` | import events |
+| `cargo run -p ledger-mcp` | run the MCP server (read-only mode available) |
+| `cargo run -p ledger-restore -- <file.zbk>` | restore a backup into a new database |
+| `cargo run -p ledger-price-purge -- --asset BTC --from ... --to ... [--yes]` | delete wrong hourly prices for whole UTC days (dry run without `--yes`) |
 
-```
-psql -f infra/rag-eval.sql <db>
-DATABASE_URL=postgres://ledger_eval_owner:<password>@127.0.0.1:5432/rag_eval_prefix cargo run -p ledger-migrate
-DATABASE_URL=postgres://ledger_eval_owner:<password>@127.0.0.1:5432/rag_eval_plain cargo run -p ledger-migrate
-```
+## Backup and restore
 
-Asisten dan server MCP punya tool read-only `search_knowledge`: mencari potongan catatan pemilik lewat `POST /rag/search` di ml-worker (`ML_WORKER_URL`, default `http://127.0.0.1:8765`, hanya alamat loopback). Hanya catatan dengan `written_at` paling lambat `as_of` yang dicari; `as_of` di masa depan dipotong ke waktu sekarang. Bila ml-worker tidak berjalan, tool ini gagal dengan pesan jelas dan tool lain tetap jalan. Versi index RAG (`rag_index_state`, dibaca role runtime) ikut menentukan versi data cache jawaban asisten, jadi catatan yang berubah tidak menyajikan jawaban lama.
+- Files named `zenith-backup-YYYYMMDDTHHMMSSZ.zbk` are written to a folder of the user's choice. A backup is created automatically when the app opens and the newest one is older than 24 hours; the 30 newest are kept.
+- Contents are encrypted with AES-256-GCM using a key derived from a passphrase (at least 12 characters, NFC-normalized) with Argon2id. The header is authenticated too. A lost passphrase means the backup cannot be opened.
+- Backups are created only from a chain that passes verification, and the chain is verified again on restore.
+- `ledger-restore` never writes to the active database. It creates `ledger_restore_<suffix>`, runs migrations, copies events and settings, then re-verifies the chain, event count, and head. If any step fails, the new database is dropped.
 
-## Backup dan restore
+## Testing and quality gates
 
-Backup berisi semua event persis seperti tersimpan (seq, field, salt, hash) dan baris `settings`. Harga dan kategori aset tidak ikut karena bisa diambil ulang.
-
-- File `zenith-backup-YYYYMMDDTHHMMSSZ.zbk` (UTC) ditulis ke folder pilihan pengguna, misalnya folder yang disinkron ke cloud. Backup otomatis dibuat saat aplikasi dibuka bila backup terbaru berumur lebih dari 24 jam; 30 file terbaru disimpan, file lain yang bukan milik zeNitH tidak disentuh.
-- Isi file dienkripsi AES-256-GCM dengan kunci dari passphrase (minimal 12 karakter) lewat Argon2id. Header (magic, versi, parameter Argon2, salt, nonce) ikut diautentikasi. Passphrase hilang berarti backup tidak bisa dibuka.
-- Passphrase dinormalisasi ke Unicode NFC sebelum dicek panjangnya dan dipakai Argon2id, jadi bentuk NFC dan NFD dari passphrase yang sama membuka backup yang sama.
-- Backup hanya dibuat dari chain yang lolos verifikasi, dan saat dibuka chain diverifikasi ulang.
-
-Restore memakai kredensial pemilik database, tidak pernah menulis ke database aktif:
-
-```
-DATABASE_URL=postgres://<owner>:<password>@localhost:5432/postgres \
-  cargo run -p ledger-restore -- <file.zbk> [--target-db ledger_restore_<akhiran>]
-```
-
-`ledger-restore` meminta passphrase tanpa echo (atau membacanya dari stdin bila bukan terminal), mendekripsi dan memverifikasi file, membuat database baru `ledger_restore_<akhiran>` (default: waktu UTC), menjalankan migration, menyalin event dan pengaturan, lalu memverifikasi ulang chain, jumlah event, dan head. Bila ada langkah yang gagal setelah database dibuat, database itu dihapus lagi. Setelah berhasil: arahkan aplikasi ke database baru (atau ganti namanya secara manual) dan jalankan ulang `infra/grants.sql` terhadapnya.
-
-Harga per jam yang salah dihapus per hari penuh (UTC, `--from` dan `--to` tepat 00:00) dengan kredensial pemilik; tanpa `--yes` hanya menghitung baris. Refresh berikutnya mengisi ulang hari yang dihapus hanya bila masih dalam 365 hari terakhir dan sesudah hari pertama yang masih tersimpan, maksimal 20 rentang per refresh, atau lewat refresh ekor bila penghapusan mencapai data terbaru:
-
-```
-DATABASE_URL=postgres://<owner>:<password>@localhost:5432/<db>   cargo run -p ledger-price-purge -- --asset BTC --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z [--yes]
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 ```
 
-## Lisensi
+CI runs these gates against a PostgreSQL + pg_search container with `REQUIRE_DB=1`, plus `cargo deny` (advisories, licenses, bans, sources) and Gitleaks. The test suite includes property tests, differential tests against the Python oracle fixtures, and dedicated `*_security.rs` suites for abuse and business-logic cases.
 
-MIT -->
+## Security model
+
+What is guaranteed:
+- An anchored record cannot be changed, deleted, inserted, or reordered without detection.
+- A single record can be verified without revealing any other record.
+
+What is not guaranteed:
+- That a transaction itself is correct. That is the job of reconciliation.
+- Protection for records that have not been anchored yet.
+- Recovery of data from the chain, which stores hashes only.
+
+Other measures: least-privilege database roles, loopback-only ml-worker, read-only exchange keys, secrets in the OS credential store, and an LLM that can only propose changes.
+
+## Roadmap
+
+- **On-chain anchoring.** A `LedgerAnchor` contract on HyperEVM testnet, a scheduler that anchors batches, `verify_record` proof packages, and a static verification page.
+- **Risk models.** Volatility forecasts (EWMA, GARCH, HAR), calibrated VaR, regimes, and anomalies from `zeNitH-ML`, with forecasts anchored before their validity window starts.
+- **Packaging.** Windows installer and release automation.
+
+## Related repositories
+
+| Repository | Contents |
+|---|---|
+| `zeNitH-BE` (this one) | Rust domain, use cases, adapters, migrations, data contract |
+| [`zeNitH-FE`](https://github.com/hyperionez/zeNitH-FE) | Tauri + React desktop app |
+| [`zeNitH-ML`](https://github.com/hyperionez/zeNitH-ML) | Python oracle, test vector generator, ml-worker, RAG |
+
+## License
+
+Released under the [MIT License](LICENSE).
