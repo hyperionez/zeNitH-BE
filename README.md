@@ -114,6 +114,7 @@ crates/
   ledger-app/        use case + port (LedgerStore, PriceStore, PriceSource, SettingsStore, CategoryStore, CategorySource, Clock, SaltSource)
   adapter-postgres/  implementasi LedgerStore, PriceStore, SettingsStore, CategoryStore, migration
   adapter-prices/    harga per jam: Binance klines, fallback CoinGecko; kategori aset dari CoinGecko
+  adapter-mlworker/  klien pencarian catatan (KnowledgeSearch) ke ml-worker di loopback
   backup/            backup terenkripsi (Argon2id + AES-256-GCM), file dan rotasi
 bins/
   ledger-restore/    pulihkan backup ke database baru lalu verifikasi chain
@@ -140,6 +141,37 @@ cp infra/.env.example infra/.env
 docker compose -f infra/compose.yaml --env-file infra/.env up -d
 DATABASE_URL=postgres://<user>:<password>@localhost:5432/<db> cargo test --workspace
 ```
+
+Image database dibangun dari `infra/postgres/Dockerfile`: `pgvector/pgvector:pg18` ditambah extension `pg_search` (BM25) versi yang dipin dan checksum-nya diverifikasi. `pg_search` berlisensi AGPL-3.0. Setelah Dockerfile berubah, bangun ulang dengan `up -d --build db`; volume data tetap dipakai.
+
+Layanan `ml-worker` (endpoint embedding di `127.0.0.1:8765`) ada di profil `ml` dan memakai image `zeNitH-ML` dengan tag dari `ML_TAG`:
+
+```
+docker compose -f infra/compose.yaml --env-file infra/.env --profile ml up -d
+```
+
+Indexing dan pencarian RAG (migration `0012_rag` dan `0013_rag_query`) berjalan di `ml-worker` sebagai role database `ledger_ml` yang hanya boleh membaca dan menulis tabel `rag_*`. Role dibuat sekali dan hak aksesnya diberikan ulang setelah tiap migration, sama seperti role runtime:
+
+```
+psql -v ml_password=<password> -f infra/ml-roles.sql <db>
+psql -v DBNAME=<db> -f infra/ml-grants.sql <db>
+```
+
+Password yang sama diisi ke `ML_POSTGRES_PASSWORD` di `infra/.env`. Dokumen pengetahuan dibaca read-only dari `KNOWLEDGE_DIR` (default `../../knowledge` relatif ke `infra/`). Kunci Gemini untuk `context_prefix` diisi ke `ML_GEMINI_API_KEY`; gunakan kunci terpisah dengan batas pemakaian sendiri. Prefix hanya dibuat bila `RAG_LLM_BILLING_TIER=paid`, `RAG_DATABASE_CLASS=demo`, atau `RAG_ALLOW_FREE_TIER_ON_REAL=true`. Yang terakhir adalah izin sadar dari pemilik untuk memakai free tier Gemini pada ledger asli: teks yang dikirim boleh ditinjau manusia dan dipakai Google untuk melatih model. Defaultnya `false`.
+
+```
+docker compose -f infra/compose.yaml --env-file infra/.env --profile ml run --rm ml-worker /app/.venv/bin/python -m ml_worker.rag --dry-run
+```
+
+Evaluasi RAG di `zeNitH-ML` memakai dua database terpisah agar index sungguhan tidak tersentuh. Buat sekali, lalu jalankan migration ke keduanya:
+
+```
+psql -f infra/rag-eval.sql <db>
+DATABASE_URL=postgres://ledger_eval_owner:<password>@127.0.0.1:5432/rag_eval_prefix cargo run -p ledger-migrate
+DATABASE_URL=postgres://ledger_eval_owner:<password>@127.0.0.1:5432/rag_eval_plain cargo run -p ledger-migrate
+```
+
+Asisten dan server MCP punya tool read-only `search_knowledge`: mencari potongan catatan pemilik lewat `POST /rag/search` di ml-worker (`ML_WORKER_URL`, default `http://127.0.0.1:8765`, hanya alamat loopback). Hanya catatan dengan `written_at` paling lambat `as_of` yang dicari; `as_of` di masa depan dipotong ke waktu sekarang. Bila ml-worker tidak berjalan, tool ini gagal dengan pesan jelas dan tool lain tetap jalan. Versi index RAG (`rag_index_state`, dibaca role runtime) ikut menentukan versi data cache jawaban asisten, jadi catatan yang berubah tidak menyajikan jawaban lama.
 
 ## Backup dan restore
 
