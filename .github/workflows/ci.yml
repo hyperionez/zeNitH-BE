@@ -21,7 +21,7 @@ jobs:
           docker build --tag zenith-ledger-db:ci infra/postgres
           docker run --detach --name ledger-db \
             --env POSTGRES_USER=ledger \
-            --env POSTGRES_PASSWORD=ledger \
+            --env POSTGRES_PASSWORD=ci-db-secret-58 \
             --env POSTGRES_DB=ledger \
             --publish 127.0.0.1:5432:5432 \
             --health-cmd "pg_isready -h 127.0.0.1 -U ledger -d ledger" \
@@ -43,7 +43,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
         env:
-          DATABASE_URL: postgres://ledger:ledger@localhost:5432/ledger
+          DATABASE_URL: postgres://ledger:ci-db-secret-58@localhost:5432/ledger
           REQUIRE_DB: "1"
 
   supply-chain:
