@@ -35,6 +35,7 @@ services:
       GEMINI_API_KEY: ${ML_GEMINI_API_KEY:-}
       RAG_LLM_BILLING_TIER: ${RAG_LLM_BILLING_TIER:-free}
       RAG_DATABASE_CLASS: ${RAG_DATABASE_CLASS:-real}
+      RAG_ALLOW_FREE_TIER_ON_REAL: ${RAG_ALLOW_FREE_TIER_ON_REAL:-false}
       RAG_KNOWLEDGE_DIR: /knowledge
     volumes:
       - ml-models:/models
