@@ -18,3 +18,4 @@ GRANT SELECT, INSERT ON TABLE exchange_fills TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE ON TABLE exchange_sync_cursors TO :"runtime_role";
 GRANT SELECT, INSERT ON TABLE exchange_balance_snapshots TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE reconciliation_resolutions TO :"runtime_role";
+GRANT SELECT ON TABLE rag_index_state TO :"runtime_role";
