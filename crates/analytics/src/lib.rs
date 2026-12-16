@@ -1,3 +1,5 @@
+pub mod forecast_risk;
+
 pub const PERIODS_PER_YEAR: f64 = 365.0;
 
 const TAIL_PROBABILITY: f64 = 0.05;
