@@ -1,0 +1,331 @@
+{
+  "stream": 1,
+  "hash_version": 1,
+  "genesis": "0x0000000000000000000000000000000000000000000000000000000000000000",
+  "records": [
+    {
+      "record": {
+        "seq": 1,
+        "forecast_id": "00000000-0000-0000-0000-000000010001",
+        "created_at": "2026-01-05T00:11:03.123456Z",
+        "model_run_id": "00000000-0000-0000-0000-000000020001",
+        "asset": "BTC",
+        "target": "rv_1d",
+        "value": {
+          "decimal": "0.000412345678"
+        },
+        "valid_from": "2026-01-06T00:00:00.000000Z",
+        "valid_to": "2026-01-07T00:00:00.000000Z"
+      },
+      "salt": "0xf6c4b77ed60c3cd2ebaf97a912c31a1d1ccd422f0450bcb6bd69eabec6695036",
+      "payload": "{\"asset\":\"BTC\",\"created_at\":\"2026-01-05T00:11:03.123456Z\",\"forecast_id\":\"00000000-0000-0000-0000-000000010001\",\"model_run_id\":\"00000000-0000-0000-0000-000000020001\",\"seq\":1,\"stream\":1,\"target\":\"rv_1d\",\"v\":1,\"valid_from\":\"2026-01-06T00:00:00.000000Z\",\"valid_to\":\"2026-01-07T00:00:00.000000Z\",\"value\":\"0.000412345678\"}",
+      "leaf_hash": "0xb031b89276126c9f7d8143d35d685b779f98757f127f5e79920d50b297202b85",
+      "chain_hash": "0xec4c79f941f82a0f47c612c8febdbae41214935130a5deae73752aeb0af17f44"
+    },
+    {
+      "record": {
+        "seq": 2,
+        "forecast_id": "00000000-0000-0000-0000-000000010002",
+        "created_at": "2026-01-05T00:12:03.123456Z",
+        "model_run_id": "00000000-0000-0000-0000-000000020002",
+        "asset": "BTC",
+        "target": "rv_7d",
+        "value": {
+          "decimal": "0.003100000000"
+        },
+        "valid_from": "2026-01-06T00:00:00.000000Z",
+        "valid_to": "2026-01-13T00:00:00.000000Z"
+      },
+      "salt": "0xffc0beca067afb9d087fc5723a81f8ab45a2bec15dd3d37a1f3af3bf77ad31a3",
+      "payload": "{\"asset\":\"BTC\",\"created_at\":\"2026-01-05T00:12:03.123456Z\",\"forecast_id\":\"00000000-0000-0000-0000-000000010002\",\"model_run_id\":\"00000000-0000-0000-0000-000000020002\",\"seq\":2,\"stream\":1,\"target\":\"rv_7d\",\"v\":1,\"valid_from\":\"2026-01-06T00:00:00.000000Z\",\"valid_to\":\"2026-01-13T00:00:00.000000Z\",\"value\":\"0.003100000000\"}",
+      "leaf_hash": "0x02ce1ede8fa1d918ba8ef3806dd016177bfb080a242bd5a212f76162ea8abe79",
+      "chain_hash": "0x75b244ef1626bdc20522865082d9d4e17e5849f6df4caf8ce10a3ef33e46814f"
+    },
+    {
+      "record": {
+        "seq": 3,
+        "forecast_id": "00000000-0000-0000-0000-000000010003",
+        "created_at": "2026-01-05T00:13:03.123456Z",
+        "model_run_id": "00000000-0000-0000-0000-000000020000",
+        "asset": "ETH",
+        "target": "var95_1d",
+        "value": {
+          "decimal": "0.051234567890"
+        },
+        "valid_from": "2026-01-06T00:00:00.000000Z",
+        "valid_to": "2026-01-07T00:00:00.000000Z"
+      },
+      "salt": "0x05c07fa3755acbe6617b1f2e6cdf022eeb86f1045a0eff8ea7c570c95429806f",
+      "payload": "{\"asset\":\"ETH\",\"created_at\":\"2026-01-05T00:13:03.123456Z\",\"forecast_id\":\"00000000-0000-0000-0000-000000010003\",\"model_run_id\":\"00000000-0000-0000-0000-000000020000\",\"seq\":3,\"stream\":1,\"target\":\"var95_1d\",\"v\":1,\"valid_from\":\"2026-01-06T00:00:00.000000Z\",\"valid_to\":\"2026-01-07T00:00:00.000000Z\",\"value\":\"0.051234567890\"}",
+      "leaf_hash": "0xd2b2e4f0f703018d20801aa6507fb559c85423ccd7572ca033a5e4244785a791",
+      "chain_hash": "0xa06fca0655ac9ef62118ea650214db6a8ca875d1e6857690355e561d10208ec5"
+    },
+    {
+      "record": {
+        "seq": 4,
+        "forecast_id": "00000000-0000-0000-0000-000000010004",
+        "created_at": "2026-01-05T00:14:03.123456Z",
+        "model_run_id": "00000000-0000-0000-0000-000000020001",
+        "asset": "ETH",
+        "target": "es99_1d",
+        "value": {
+          "decimal": "0"
+        },
+        "valid_from": "2026-01-06T00:00:00.000000Z",
+        "valid_to": "2026-01-07T00:00:00.000000Z"
+      },
+      "salt": "0x58a4a227ff7e5473a318363cd8bb841e4f06f2d0b6026fd12930001d514ae6cc",
+      "payload": "{\"asset\":\"ETH\",\"created_at\":\"2026-01-05T00:14:03.123456Z\",\"forecast_id\":\"00000000-0000-0000-0000-000000010004\",\"model_run_id\":\"00000000-0000-0000-0000-000000020001\",\"seq\":4,\"stream\":1,\"target\":\"es99_1d\",\"v\":1,\"valid_from\":\"2026-01-06T00:00:00.000000Z\",\"valid_to\":\"2026-01-07T00:00:00.000000Z\",\"value\":\"0.000000000000\"}",
+      "leaf_hash": "0x22d75b815cbd1556f3c1010ada62c8b595ff29ec094182ca54a9e8aaf1b9fb26",
+      "chain_hash": "0xa861fb4ab5e5d341231a2c0e993e5dd8f9408d977c52073e86e44eac94b07883"
+    },
+    {
+      "record": {
+        "seq": 5,
+        "forecast_id": "00000000-0000-0000-0000-000000010005",
+        "created_at": "2026-01-05T00:15:03.123456Z",
+        "model_run_id": "00000000-0000-0000-0000-000000020002",
+        "asset": "SOL",
+        "target": "regime",
+        "value": "high_volatility",
+        "valid_from": "2026-01-06T00:00:00.000000Z",
+        "valid_to": "2026-01-07T00:00:00.000000Z"
+      },
+      "salt": "0x2722906c8b6ac1c23adc38df4a1d02d0133faffa0c1356bd678ceae3c94fd55f",
+      "payload": "{\"asset\":\"SOL\",\"created_at\":\"2026-01-05T00:15:03.123456Z\",\"forecast_id\":\"00000000-0000-0000-0000-000000010005\",\"model_run_id\":\"00000000-0000-0000-0000-000000020002\",\"seq\":5,\"stream\":1,\"target\":\"regime\",\"v\":1,\"valid_from\":\"2026-01-06T00:00:00.000000Z\",\"valid_to\":\"2026-01-07T00:00:00.000000Z\",\"value\":\"high_volatility\"}",
+      "leaf_hash": "0x4b8aafdeee3e203ce0b232ef8c427086821023d8da779f9259d2f384b711649a",
+      "chain_hash": "0xea078fc80ebff8b4145b73c9233ad95c95f1ab2e0629a51bac9e1a9466a251c3"
+    },
+    {
+      "record": {
+        "seq": 6,
+        "forecast_id": "00000000-0000-0000-0000-000000010006",
+        "created_at": "2026-01-05T00:16:03.123456Z",
+        "model_run_id": "00000000-0000-0000-0000-000000020000",
+        "asset": "HYPE",
+        "target": "var99_1d",
+        "value": {
+          "decimal": "0.123456789012"
+        },
+        "valid_from": "2026-01-06T00:00:00.000000Z",
+        "valid_to": "2026-01-07T00:00:00.000000Z"
+      },
+      "salt": "0xab7ce6f4ef5fa3cc54936d9acf7c7e28e6231414a7061411092481f61b69bb87",
+      "payload": "{\"asset\":\"HYPE\",\"created_at\":\"2026-01-05T00:16:03.123456Z\",\"forecast_id\":\"00000000-0000-0000-0000-000000010006\",\"model_run_id\":\"00000000-0000-0000-0000-000000020000\",\"seq\":6,\"stream\":1,\"target\":\"var99_1d\",\"v\":1,\"valid_from\":\"2026-01-06T00:00:00.000000Z\",\"valid_to\":\"2026-01-07T00:00:00.000000Z\",\"value\":\"0.123456789012\"}",
+      "leaf_hash": "0x6b69d861f88c22aaa5a20c3a2369d95269d49f49ca98683ec5da21f70f0d5340",
+      "chain_hash": "0x44aa34f76f3a7f13d9e1a505a6a07120ef6ad84361046623e8ed5cf924a22754"
+    },
+    {
+      "record": {
+        "seq": 7,
+        "forecast_id": "00000000-0000-0000-0000-000000010007",
+        "created_at": "2026-01-05T00:17:03.123456Z",
+        "model_run_id": "00000000-0000-0000-0000-000000020001",
+        "asset": "BTC",
+        "target": "regime",
+        "value": "calm",
+        "valid_from": "2026-01-06T00:00:00.000000Z",
+        "valid_to": "2026-01-07T00:00:00.000000Z"
+      },
+      "salt": "0x4754c11c1c6e58edec5e5046ec934faae5bedd2b6edc9e0a6cfb0c6a4c9ee55f",
+      "payload": "{\"asset\":\"BTC\",\"created_at\":\"2026-01-05T00:17:03.123456Z\",\"forecast_id\":\"00000000-0000-0000-0000-000000010007\",\"model_run_id\":\"00000000-0000-0000-0000-000000020001\",\"seq\":7,\"stream\":1,\"target\":\"regime\",\"v\":1,\"valid_from\":\"2026-01-06T00:00:00.000000Z\",\"valid_to\":\"2026-01-07T00:00:00.000000Z\",\"value\":\"calm\"}",
+      "leaf_hash": "0x0f5f00ccca01bd11bc39754056d6ddc1a7965499bf1725ec2ba3caefa94b6c63",
+      "chain_hash": "0x70fb61760c534975033b5816fae6259bf1cffade8a3af5e44db809508f7926d9"
+    },
+    {
+      "record": {
+        "seq": 8,
+        "forecast_id": "00000000-0000-0000-0000-000000010008",
+        "created_at": "2026-01-05T00:18:03.123456Z",
+        "model_run_id": "00000000-0000-0000-0000-000000020002",
+        "asset": "AVAX2",
+        "target": "rv_1d",
+        "value": {
+          "decimal": "12.5"
+        },
+        "valid_from": "2026-01-06T00:00:00.000000Z",
+        "valid_to": "2026-01-07T00:00:00.000000Z"
+      },
+      "salt": "0x711c0328d8a3c2292c75f4711050bb4feb07fbc0f8b8aeb90f88bd6626b6a128",
+      "payload": "{\"asset\":\"AVAX2\",\"created_at\":\"2026-01-05T00:18:03.123456Z\",\"forecast_id\":\"00000000-0000-0000-0000-000000010008\",\"model_run_id\":\"00000000-0000-0000-0000-000000020002\",\"seq\":8,\"stream\":1,\"target\":\"rv_1d\",\"v\":1,\"valid_from\":\"2026-01-06T00:00:00.000000Z\",\"valid_to\":\"2026-01-07T00:00:00.000000Z\",\"value\":\"12.500000000000\"}",
+      "leaf_hash": "0xb1637c8a6f84db45b526dafb8f83fba107601de2a8bf5b317d184b82a2fac1bc",
+      "chain_hash": "0x28d38ed4eee2ceb8e8e5100f39cad0b9b48500f7f54e7c4e4fa3648d542051e1"
+    },
+    {
+      "record": {
+        "seq": 9,
+        "forecast_id": "00000000-0000-0000-0000-000000010009",
+        "created_at": "2026-01-05T00:19:03.123456Z",
+        "model_run_id": "00000000-0000-0000-0000-000000020000",
+        "asset": "BTC",
+        "target": "var95_1d",
+        "value": {
+          "decimal": "1E-12"
+        },
+        "valid_from": "2026-01-06T00:00:00.000000Z",
+        "valid_to": "2026-01-07T00:00:00.000000Z"
+      },
+      "salt": "0x400e43024808d7960753a3380e9a155609359fd756f97ceaa3fecdc1a99de370",
+      "payload": "{\"asset\":\"BTC\",\"created_at\":\"2026-01-05T00:19:03.123456Z\",\"forecast_id\":\"00000000-0000-0000-0000-000000010009\",\"model_run_id\":\"00000000-0000-0000-0000-000000020000\",\"seq\":9,\"stream\":1,\"target\":\"var95_1d\",\"v\":1,\"valid_from\":\"2026-01-06T00:00:00.000000Z\",\"valid_to\":\"2026-01-07T00:00:00.000000Z\",\"value\":\"0.000000000001\"}",
+      "leaf_hash": "0xc2283755dba46d2b7d8b039836ba6c16f80a1c4ebb788ac876a547e4d31df545",
+      "chain_hash": "0xddf5f22864f8728ad1a585eac8d2e154fa606216bc7686c7201a368fc1c96808"
+    },
+    {
+      "record": {
+        "seq": 10,
+        "forecast_id": "00000000-0000-0000-0000-00000001000a",
+        "created_at": "2026-01-05T00:20:03.123456Z",
+        "model_run_id": "00000000-0000-0000-0000-000000020001",
+        "asset": "ETH",
+        "target": "rv_7d",
+        "value": {
+          "decimal": "1"
+        },
+        "valid_from": "2026-01-06T00:00:00.000000Z",
+        "valid_to": "2026-01-13T00:00:00.000000Z"
+      },
+      "salt": "0x2d9a7525bec63bda145416b2fd078cdef69c13c533fbd32d2b34a2f7fc0d8f7d",
+      "payload": "{\"asset\":\"ETH\",\"created_at\":\"2026-01-05T00:20:03.123456Z\",\"forecast_id\":\"00000000-0000-0000-0000-00000001000a\",\"model_run_id\":\"00000000-0000-0000-0000-000000020001\",\"seq\":10,\"stream\":1,\"target\":\"rv_7d\",\"v\":1,\"valid_from\":\"2026-01-06T00:00:00.000000Z\",\"valid_to\":\"2026-01-13T00:00:00.000000Z\",\"value\":\"1.000000000000\"}",
+      "leaf_hash": "0xbde45cb25bc5e0af9a7a448e2f894b5a07346ad4be48a2c599257be771e14096",
+      "chain_hash": "0x8885d80ce9694dc06e2492a1d4d38bc96cf030d64a64076f1d46d77ec3dc60df"
+    },
+    {
+      "record": {
+        "seq": 11,
+        "forecast_id": "00000000-0000-0000-0000-00000001000b",
+        "created_at": "2026-01-05T00:21:03.123456Z",
+        "model_run_id": "00000000-0000-0000-0000-000000020002",
+        "asset": "SOL",
+        "target": "es95_1d",
+        "value": {
+          "decimal": "0.0815"
+        },
+        "valid_from": "2026-01-06T00:00:00.000000Z",
+        "valid_to": "2026-01-07T00:00:00.000000Z"
+      },
+      "salt": "0x407c8475d8b5d878925e49be77ffab75035aa0f79b684c5c51e42a6f5f0fd220",
+      "payload": "{\"asset\":\"SOL\",\"created_at\":\"2026-01-05T00:21:03.123456Z\",\"forecast_id\":\"00000000-0000-0000-0000-00000001000b\",\"model_run_id\":\"00000000-0000-0000-0000-000000020002\",\"seq\":11,\"stream\":1,\"target\":\"es95_1d\",\"v\":1,\"valid_from\":\"2026-01-06T00:00:00.000000Z\",\"valid_to\":\"2026-01-07T00:00:00.000000Z\",\"value\":\"0.081500000000\"}",
+      "leaf_hash": "0x2191094b0607a331a5443c2d21ab18dff960de2ec8d413b2a614af2c64dc9b3f",
+      "chain_hash": "0x8366e10d98319050104750e11317491beea6f2f98199ac1c04b0ec44ac539c5b"
+    }
+  ],
+  "batches": [
+    {
+      "from_seq": 1,
+      "to_seq": 1,
+      "merkle_root": "0xb031b89276126c9f7d8143d35d685b779f98757f127f5e79920d50b297202b85",
+      "head_hash": "0xec4c79f941f82a0f47c612c8febdbae41214935130a5deae73752aeb0af17f44",
+      "proofs": [
+        {
+          "index": 0,
+          "proof": [],
+          "sibling_on_left": 0
+        }
+      ]
+    },
+    {
+      "from_seq": 2,
+      "to_seq": 3,
+      "merkle_root": "0x7fdebf54def1699a755b66b6fbbd5da9ec19d9afaa0237bddc89ee61fa670b87",
+      "head_hash": "0xa06fca0655ac9ef62118ea650214db6a8ca875d1e6857690355e561d10208ec5",
+      "proofs": [
+        {
+          "index": 0,
+          "proof": [
+            "0xd2b2e4f0f703018d20801aa6507fb559c85423ccd7572ca033a5e4244785a791"
+          ],
+          "sibling_on_left": 0
+        },
+        {
+          "index": 1,
+          "proof": [
+            "0x02ce1ede8fa1d918ba8ef3806dd016177bfb080a242bd5a212f76162ea8abe79"
+          ],
+          "sibling_on_left": 1
+        }
+      ]
+    },
+    {
+      "from_seq": 4,
+      "to_seq": 6,
+      "merkle_root": "0x2facc50af7ff07e8e06bd0df17cc14dce4b6d2c97771d9ed373bf10df0b7e737",
+      "head_hash": "0x44aa34f76f3a7f13d9e1a505a6a07120ef6ad84361046623e8ed5cf924a22754",
+      "proofs": [
+        {
+          "index": 0,
+          "proof": [
+            "0x4b8aafdeee3e203ce0b232ef8c427086821023d8da779f9259d2f384b711649a",
+            "0x6b69d861f88c22aaa5a20c3a2369d95269d49f49ca98683ec5da21f70f0d5340"
+          ],
+          "sibling_on_left": 0
+        },
+        {
+          "index": 1,
+          "proof": [
+            "0x22d75b815cbd1556f3c1010ada62c8b595ff29ec094182ca54a9e8aaf1b9fb26",
+            "0x6b69d861f88c22aaa5a20c3a2369d95269d49f49ca98683ec5da21f70f0d5340"
+          ],
+          "sibling_on_left": 1
+        },
+        {
+          "index": 2,
+          "proof": [
+            "0x4aaeae186b2d046c9af1029ba3c604ae25380f4c2f1792975be4f1d3aa49ab82"
+          ],
+          "sibling_on_left": 1
+        }
+      ]
+    },
+    {
+      "from_seq": 7,
+      "to_seq": 11,
+      "merkle_root": "0x7f683d2120ddb903dcda52f632924883080ac2389f5b27c7255e8993a3b9dd11",
+      "head_hash": "0x8366e10d98319050104750e11317491beea6f2f98199ac1c04b0ec44ac539c5b",
+      "proofs": [
+        {
+          "index": 0,
+          "proof": [
+            "0xb1637c8a6f84db45b526dafb8f83fba107601de2a8bf5b317d184b82a2fac1bc",
+            "0x3963bc9c9cb8707dcb3c320de987b1370925a8d52a83e3bde39dbe1ef094f3f4",
+            "0x2191094b0607a331a5443c2d21ab18dff960de2ec8d413b2a614af2c64dc9b3f"
+          ],
+          "sibling_on_left": 0
+        },
+        {
+          "index": 1,
+          "proof": [
+            "0x0f5f00ccca01bd11bc39754056d6ddc1a7965499bf1725ec2ba3caefa94b6c63",
+            "0x3963bc9c9cb8707dcb3c320de987b1370925a8d52a83e3bde39dbe1ef094f3f4",
+            "0x2191094b0607a331a5443c2d21ab18dff960de2ec8d413b2a614af2c64dc9b3f"
+          ],
+          "sibling_on_left": 1
+        },
+        {
+          "index": 2,
+          "proof": [
+            "0xbde45cb25bc5e0af9a7a448e2f894b5a07346ad4be48a2c599257be771e14096",
+            "0x569a3140494f7d50f5efe8be26bff77cca366a936162dc9861e059ff8aa20fe1",
+            "0x2191094b0607a331a5443c2d21ab18dff960de2ec8d413b2a614af2c64dc9b3f"
+          ],
+          "sibling_on_left": 2
+        },
+        {
+          "index": 3,
+          "proof": [
+            "0xc2283755dba46d2b7d8b039836ba6c16f80a1c4ebb788ac876a547e4d31df545",
+            "0x569a3140494f7d50f5efe8be26bff77cca366a936162dc9861e059ff8aa20fe1",
+            "0x2191094b0607a331a5443c2d21ab18dff960de2ec8d413b2a614af2c64dc9b3f"
+          ],
+          "sibling_on_left": 3
+        },
+        {
+          "index": 4,
+          "proof": [
+            "0x736387cd46089f6e03852e93e4f52a964f63ee7fa1a94c478fe574b39b734e12"
+          ],
+          "sibling_on_left": 1
+        }
+      ]
+    }
+  ]
+}
