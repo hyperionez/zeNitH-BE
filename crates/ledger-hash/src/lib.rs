@@ -4,6 +4,13 @@ use serde::Serialize;
 use sha3::{Digest, Keccak256};
 use thiserror::Error;
 
+mod forecast;
+
+pub use forecast::{
+    canonical_forecast_payload, ForecastRecord, ForecastValue, FORECAST_DECIMAL_PLACES,
+    FORECAST_HASH_VERSION_V1, FORECAST_STREAM, MAX_FORECAST_ASSET_CHARS, MAX_FORECAST_TOKEN_CHARS,
+};
+
 pub type Hash = [u8; 32];
 
 pub const HASH_VERSION_V1: u32 = 1;
@@ -47,6 +54,9 @@ pub enum HashError {
 
     #[error("#{seq}: event ini tidak bisa di-hash dengan hash_version {hash_version}")]
     UnsupportedEventForVersion { seq: u64, hash_version: u32 },
+
+    #[error("#{seq}: {field} tidak sah untuk hashing")]
+    InvalidField { seq: u64, field: &'static str },
 }
 
 #[derive(Serialize)]
@@ -86,7 +96,7 @@ fn keccak256(parts: &[&[u8]]) -> Hash {
     hasher.finalize().into()
 }
 
-fn fixed_scale_decimal(
+pub(crate) fn fixed_scale_decimal(
     seq: u64,
     field: &'static str,
     value: Decimal,
