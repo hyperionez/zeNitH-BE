@@ -44,6 +44,25 @@ services:
       db:
         condition: service_healthy
 
+  ml-forecast:
+    image: ghcr.io/hyperionez/zenith-ml:${ML_TAG:-}
+    profiles: ["ml"]
+    container_name: ledger-ml-forecast
+    restart: unless-stopped
+    command: ["/app/.venv/bin/ml-worker-forecast", "--daemon"]
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB:?}
+      PGUSER: ${ML_POSTGRES_USER:-ledger_ml}
+      PGPASSWORD: ${ML_POSTGRES_PASSWORD:-}
+      ML_GIT_COMMIT: ${ML_TAG:-local}
+    healthcheck:
+      disable: true
+    depends_on:
+      db:
+        condition: service_healthy
+
 volumes:
   ledger-pgdata:
   ml-models:
