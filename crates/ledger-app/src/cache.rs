@@ -12,6 +12,8 @@ use crate::exchange::{
     ExchangeFill, ExchangeFillStore, ExchangeId, ExchangeSyncCursor, ReconciliationResolution,
     ReconciliationResolutionStore, ReconciliationRevision, WalletBalanceSnapshot,
 };
+use crate::forecast::{ForecastStore, StoredForecast};
+use crate::knowledge::KnowledgeIndexStore;
 use crate::llm::{CachedAnswer, LlmCacheStore, LlmCall, LlmCallStore, LlmTelemetry};
 use crate::market::{
     HourRange, HourlyClose, PriceInterval, PricePoint, PriceStore, Settings, SettingsStore,
@@ -392,6 +394,26 @@ impl<S: LlmCacheStore> LlmCacheStore for CachedLedgerStore<S> {
 
     async fn clear_cache(&self) -> Result<u64, AppError> {
         self.inner.clear_cache().await
+    }
+}
+
+impl<S: KnowledgeIndexStore> KnowledgeIndexStore for CachedLedgerStore<S> {
+    async fn knowledge_index_version(&self) -> Result<u64, AppError> {
+        self.inner.knowledge_index_version().await
+    }
+}
+
+impl<S: ForecastStore> ForecastStore for CachedLedgerStore<S> {
+    async fn load_forecasts(&self) -> Result<Vec<StoredForecast>, AppError> {
+        self.inner.load_forecasts().await
+    }
+
+    async fn forecast_assets(&self) -> Result<Vec<String>, AppError> {
+        self.inner.forecast_assets().await
+    }
+
+    async fn replace_forecast_assets(&self, assets: &[String]) -> Result<(), AppError> {
+        self.inner.replace_forecast_assets(assets).await
     }
 }
 
