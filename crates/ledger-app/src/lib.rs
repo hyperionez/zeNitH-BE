@@ -9,6 +9,7 @@ use rust_decimal::Decimal;
 use thiserror::Error;
 use uuid::Uuid;
 
+mod anchor;
 mod assistant;
 mod backtest;
 mod cache;
@@ -19,8 +20,11 @@ mod coverage;
 mod exchange;
 mod exchange_csv;
 mod exposure;
+mod forecast;
+mod forecast_report;
 mod import_drafts;
 mod in_memory;
+mod in_memory_anchor;
 mod knowledge;
 mod llm;
 mod market;
@@ -37,6 +41,18 @@ mod tools;
 mod use_cases;
 mod valuation;
 
+pub use anchor::{
+    anchor_due, anchor_overview, clip_error, hex_text, parse_hash, parse_hex_bytes,
+    run_anchor_cycle, run_forecast_anchor_cycle, verify_history_against_chain,
+    verify_proof_package, verify_record, AnchorConfig, AnchorCycleOutcome, AnchorDueReason,
+    AnchorFailure, AnchorFailureKind, AnchorKey, AnchorOverview, AnchorReceipt, AnchorRecord,
+    AnchorSchedule, AnchorStatus, AnchorStore, AnchorSubmission, ChainAnchor, ChainClientError,
+    ChainConfirmation, ChainErrorKind, ChainHistory, ChainItem, ContractAddress, LedgerTamper,
+    OnChainAnchor, OnChainStream, PriceSnapshot, ProofCheck, ProofPackage, ANCHOR_EVENT_THRESHOLD,
+    ANCHOR_MAX_AGE, FORECAST_STREAM, LEDGER_STREAM, MAX_ANCHOR_ERROR_CHARS, MAX_PERP_INDICES,
+    MAX_PROOF_SIBLINGS, MAX_RPC_URL_BYTES, MAX_STREAM, PROOF_PACKAGE_VERSION, RECEIPT_FIRST_WAIT,
+    RECEIPT_MAX_WAIT, RECEIPT_TOTAL_WAIT, SUBMITTED_STALE_AFTER,
+};
 pub use assistant::{
     ask_assistant, data_version, AskAssistantRequest, AssistantLocale, AssistantReply, ChatTurn,
     QuickPromptId, MAX_ASSISTANT_QUESTION_CHARS, MAX_HISTORY_TURNS, MAX_HISTORY_TURN_CHARS,
@@ -76,6 +92,17 @@ pub use exposure::{
     MAX_STRESS_BETA, MAX_STRESS_GAIN, STRESS_BENCHMARK_SHOCKS, STRESS_COMBINED_ALTCOIN_SHOCK,
     STRESS_COMBINED_BENCHMARK_SHOCK,
 };
+pub use forecast::{
+    is_forecastable_asset, sync_forecast_assets, verify_forecast_links, ForecastStore,
+    InMemoryForecastStore, StoredForecast, MAX_FORECAST_ASSETS, MAX_FORECAST_MODEL_CHARS,
+    STABLE_ASSETS,
+};
+pub use forecast_report::{
+    anchor_timing, es_target, forecast_risk_report, var_target, AnchorTiming, AssetForecast,
+    AssetTrackRecord, CoverageSummary, ForecastRiskReport, LevelForecast, PortfolioForecast,
+    TrackDay, CORRELATION_WINDOW_DAYS, RESIDUAL_WINDOW_DAYS, SHORT_HISTORY_MODEL,
+    TARGET_VOLATILITY_1D, TARGET_VOLATILITY_7D, TRACK_RECORD_DAYS, VAR_LEVELS,
+};
 pub use import_drafts::{
     image_mime_type, import_csv, import_csv_with_llm_mapping, import_screenshot, CsvPreset,
     ImportErrorCode, ImportFailure, ImportRowError, ImportRowErrorCode, MAX_CSV_BYTES,
@@ -86,6 +113,7 @@ pub use in_memory::{
     InMemoryCategoryStore, InMemoryLedgerStore, InMemoryLlmStore, InMemoryPriceStore,
     InMemoryReconciliationStore, InMemorySettingsStore,
 };
+pub use in_memory_anchor::{FakeChainAnchor, InMemoryAnchorStore, InMemoryStreamLock};
 pub use knowledge::{
     KnowledgeChunk, KnowledgeDocType, KnowledgeError, KnowledgeErrorKind, KnowledgeIndexStore,
     KnowledgeQuery, KnowledgeResult, KnowledgeSearch, KnowledgeStatus, KnowledgeSuggestion,
@@ -275,6 +303,9 @@ pub enum AppError {
 
     #[error("exchange gagal: {0}")]
     Exchange(ExchangeClientError),
+
+    #[error("{0}")]
+    Anchor(AnchorFailure),
 }
 
 pub trait Clock: Send + Sync {
