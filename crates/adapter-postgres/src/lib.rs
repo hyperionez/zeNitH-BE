@@ -14,11 +14,15 @@ use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{PgConnection, Row};
 
+mod anchors;
 mod demo;
+mod forecasts;
 mod knowledge;
 mod llm;
 mod proposals;
 mod reconciliation;
+
+pub use anchors::PostgresStreamLock;
 
 static MIGRATOR: Migrator = sqlx::migrate!();
 
