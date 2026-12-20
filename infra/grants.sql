@@ -19,3 +19,6 @@ GRANT SELECT, INSERT, UPDATE ON TABLE exchange_sync_cursors TO :"runtime_role";
 GRANT SELECT, INSERT ON TABLE exchange_balance_snapshots TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE reconciliation_resolutions TO :"runtime_role";
 GRANT SELECT ON TABLE rag_index_state TO :"runtime_role";
+GRANT SELECT, INSERT, UPDATE ON TABLE anchor_settings TO :"runtime_role";
+GRANT SELECT, INSERT, UPDATE (from_seq, to_seq, merkle_root, head_hash, tx_hash, block_number, block_time, status, error, created_at) ON TABLE anchors TO :"runtime_role";
+GRANT SELECT, INSERT ON TABLE anchor_prices TO :"runtime_role";
