@@ -69,8 +69,20 @@ async fn migration_0011_round_trips_fills_dedup_cursors_snapshots_and_revision()
     let pool = database.pool.clone();
 
     let outcome = tokio::spawn(async move {
+        let expected_versions: Vec<i64> = sqlx::migrate!()
+            .iter()
+            .map(|migration| migration.version)
+            .collect();
+        assert!(!expected_versions.is_empty());
+        assert!(
+            expected_versions
+                .windows(2)
+                .all(|pair| pair[0] < pair[1]),
+            "migration versions must be strictly ascending: {expected_versions:?}"
+        );
+        assert!(expected_versions.contains(&11));
         let versions = store.applied_versions().await.unwrap();
-        assert_eq!(versions, (1..=13).collect::<Vec<_>>());
+        assert_eq!(versions, expected_versions);
 
         let index_exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE indexname = 'proposals_pending_recon_fp_idx')",

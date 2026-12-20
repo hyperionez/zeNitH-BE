@@ -812,12 +812,18 @@ async fn schema_check_reports_a_database_behind_the_application() {
     let Some(database) = TestDatabase::create_unmigrated().await else {
         return;
     };
-    let latest = sqlx::migrate!()
-        .iter()
-        .map(|migration| migration.version)
-        .max()
-        .unwrap();
-    assert_eq!(latest, 13);
+    let migrator = sqlx::migrate!();
+    let expected_versions: Vec<i64> = migrator.iter().map(|migration| migration.version).collect();
+    let Some((&latest, earlier_versions)) = expected_versions.split_last() else {
+        panic!("expected at least two migrations in migrator");
+    };
+    let Some(&previous) = earlier_versions.last() else {
+        panic!("expected at least two migrations in migrator");
+    };
+    assert!(
+        expected_versions.windows(2).all(|pair| pair[0] < pair[1]),
+        "migration versions must be strictly ascending: {expected_versions:?}"
+    );
 
     let unmigrated = database.store.ensure_schema_current().await;
     assert!(
@@ -825,25 +831,22 @@ async fn schema_check_reports_a_database_behind_the_application() {
         "{unmigrated:?}"
     );
 
-    sqlx::migrate!()
-        .run_to(latest - 1, &database.pool)
-        .await
-        .unwrap();
+    migrator.run_to(previous, &database.pool).await.unwrap();
     let behind = database.store.ensure_schema_current().await;
     assert!(
-        matches!(behind, Err(AppError::SchemaOutdated { applied, required }) if applied == latest - 1 && required == latest),
+        matches!(behind, Err(AppError::SchemaOutdated { applied, required }) if applied == previous && required == latest),
         "{behind:?}"
     );
     assert_eq!(
         database.store.applied_versions().await.unwrap(),
-        (1..latest).collect::<Vec<_>>()
+        earlier_versions
     );
 
     database.store.migrate().await.unwrap();
     database.store.ensure_schema_current().await.unwrap();
     assert_eq!(
         database.store.applied_versions().await.unwrap(),
-        (1..=latest).collect::<Vec<_>>()
+        expected_versions
     );
 
     database.drop_database().await;
