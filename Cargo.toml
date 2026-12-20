@@ -12,6 +12,7 @@ members = [
     "crates/adapter-gemini",
     "crates/adapter-exchanges",
     "crates/adapter-mlworker",
+    "crates/adapter-hyperevm",
     "bins/ledger-import",
     "bins/ledger-migrate",
     "bins/ledger-restore",
