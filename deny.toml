@@ -8,6 +8,8 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant via keyring Linux secret service, merged into zbus upstream, waiting for keyring" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names via keyring Linux secret service, merged into zbus upstream, waiting for keyring" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via keyring Linux secret service, merged into zbus upstream, waiting for keyring" },
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 via alloy k256 signer, no patched 0.5 release, signs only with a testnet-only key on the owner machine, waiting for alloy to move to k256 0.14" },
+    { id = "RUSTSEC-2024-0436", reason = "paste is an unmaintained proc-macro used at build time by alloy-primitives, no runtime code" },
 ]
 
 [licenses]
