@@ -144,6 +144,77 @@ pub fn ewma_standardized_residuals(daily_returns: &[f64]) -> Option<Vec<f64>> {
     Some(residuals)
 }
 
+pub fn aligned_ewma_standardized_residuals(asset_returns: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    let day_count = asset_returns.first()?.len();
+    if day_count <= EWMA_WARMUP_DAYS
+        || asset_returns
+            .iter()
+            .any(|asset| asset.len() != day_count || !finite(asset))
+    {
+        return None;
+    }
+    let mut variances: Vec<f64> = asset_returns
+        .iter()
+        .map(|asset| {
+            asset[..EWMA_WARMUP_DAYS]
+                .iter()
+                .map(|value| value * value)
+                .sum::<f64>()
+                / EWMA_WARMUP_DAYS as f64
+        })
+        .collect();
+    let mut residuals = vec![Vec::with_capacity(day_count - EWMA_WARMUP_DAYS); asset_returns.len()];
+    for day in EWMA_WARMUP_DAYS..day_count {
+        if variances.iter().any(|variance| !variance.is_finite()) {
+            return None;
+        }
+        if variances.iter().all(|variance| *variance > 0.0) {
+            for (asset, series) in asset_returns.iter().enumerate() {
+                let residual = series[day] / variances[asset].sqrt();
+                if !residual.is_finite() {
+                    return None;
+                }
+                residuals[asset].push(residual);
+            }
+        }
+        for (asset, series) in asset_returns.iter().enumerate() {
+            let value = series[day];
+            variances[asset] = EWMA_LAMBDA * variances[asset] + (1.0 - EWMA_LAMBDA) * value * value;
+        }
+    }
+    Some(residuals)
+}
+
+pub fn upper_triangle_len(asset_count: usize) -> Option<usize> {
+    asset_count
+        .checked_mul(asset_count.checked_sub(1)?)?
+        .checked_div(2)
+}
+
+pub fn unpack_correlation_matrix(
+    asset_count: usize,
+    upper_triangle: &[f64],
+) -> Option<Vec<Vec<f64>>> {
+    if asset_count < 2
+        || upper_triangle.len() != upper_triangle_len(asset_count)?
+        || upper_triangle
+            .iter()
+            .any(|value| !value.is_finite() || value.abs() > 1.0)
+    {
+        return None;
+    }
+    let mut matrix = vec![vec![1.0; asset_count]; asset_count];
+    let mut index = 0;
+    for row in 0..asset_count {
+        for column in row + 1..asset_count {
+            matrix[row][column] = upper_triangle[index];
+            matrix[column][row] = upper_triangle[index];
+            index += 1;
+        }
+    }
+    Some(matrix)
+}
+
 pub fn empirical_quantile(values: &[f64], probability: f64) -> Option<f64> {
     if values.is_empty() || !finite(values) || !(0.0..=1.0).contains(&probability) {
         return None;
@@ -290,4 +361,45 @@ fn complementary_error_function(value: f64) -> f64 {
     } else {
         2.0 - result
     }
+}
+
+pub fn fz0_loss(
+    realized_return: f64,
+    value_at_risk: f64,
+    expected_shortfall: f64,
+    level: f64,
+) -> Option<f64> {
+    let valid = [realized_return, value_at_risk, expected_shortfall, level]
+        .iter()
+        .all(|value| value.is_finite())
+        && value_at_risk > 0.0
+        && expected_shortfall >= value_at_risk
+        && level > 0.0
+        && level < 1.0;
+    if !valid {
+        return None;
+    }
+    let alpha = 1.0 - level;
+    let var_quantile = -value_at_risk;
+    let es_quantile = -expected_shortfall;
+    let shortfall = if realized_return <= var_quantile {
+        var_quantile - realized_return
+    } else {
+        0.0
+    };
+    let loss =
+        -shortfall / (alpha * es_quantile) + var_quantile / es_quantile + (-es_quantile).ln() - 1.0;
+    loss.is_finite().then_some(loss)
+}
+
+pub fn average_fz0_loss(observations: &[(f64, f64, f64)], level: f64) -> Option<f64> {
+    if observations.is_empty() {
+        return None;
+    }
+    let total = observations
+        .iter()
+        .map(|(realized, var, es)| fz0_loss(*realized, *var, *es, level))
+        .sum::<Option<f64>>()?;
+    let mean = total / observations.len() as f64;
+    mean.is_finite().then_some(mean)
 }
