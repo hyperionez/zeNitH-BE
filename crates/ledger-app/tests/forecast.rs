@@ -3,18 +3,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration as StdDuration;
 
 use analytics::forecast_risk::{
-    correlation_matrix, coverage_test, ewma_standardized_residuals, filtered_value_at_risk,
+    aligned_ewma_standardized_residuals, average_fz0_loss, correlation_matrix, coverage_test,
     portfolio_forecast_variance,
 };
+use analytics::risk_attribution::{multivariate_filtered_var_es, MultivariateFhsMode};
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use ledger_app::{
-    anchor_timing, forecast_risk_report, is_forecastable_asset, record_event, run_anchor_cycle,
-    run_forecast_anchor_cycle, sync_forecast_assets, verify_forecast_links, AnchorConfig,
-    AnchorCycleOutcome, AnchorFailureKind, AnchorKey, AnchorRecord, AnchorStatus, AnchorStore,
-    AnchorTiming, AppError, CachedLedgerStore, Clock, ContractAddress, EventDraft, FakeChainAnchor,
-    ForecastStore, HourlyClose, InMemoryAnchorStore, InMemoryForecastStore, InMemoryLedgerStore,
-    InMemoryPriceStore, PriceStore, SaltSource, Sleeper, StoredForecast, Undefined,
-    FORECAST_STREAM, LEDGER_STREAM, MAX_FORECAST_ASSETS, STABLE_ASSETS,
+    anchor_timing, forecast_risk_attribution, forecast_risk_report,
+    forecast_risk_report_with_snapshots, is_forecastable_asset, market_regime, record_event,
+    run_anchor_cycle, run_forecast_anchor_cycle, sync_forecast_assets, verify_forecast_links,
+    AnchorConfig, AnchorCycleOutcome, AnchorFailureKind, AnchorKey, AnchorRecord, AnchorStatus,
+    AnchorStore, AnchorTiming, AppError, CachedLedgerStore, Clock, ContractAddress,
+    CorrelationSnapshot, CorrelationSource, EventDraft, FakeChainAnchor, ForecastStore,
+    HourlyClose, InMemoryAnchorStore, InMemoryForecastStore, InMemoryLedgerStore,
+    InMemoryPriceStore, InMemoryRiskSnapshotStore, PriceStore, RegimeLabel, RegimeSnapshot,
+    SaltSource, Sleeper, SnapshotAssetTier, StoredForecast, Undefined, FORECAST_STREAM,
+    LEDGER_STREAM, MAX_FORECAST_ASSETS, SHORT_HISTORY_MODEL, STABLE_ASSETS,
 };
 use ledger_core::EventType;
 use ledger_hash::{
@@ -824,12 +828,28 @@ async fn portfolio_forecast_matches_manual_correlation_variance_and_fhs_var_with
             "har_rv",
         ),
         (
+            "BTC",
+            "var_95_1d",
+            ForecastValue::Decimal(decimal("0.065000000000")),
+            today,
+            today + Duration::days(1),
+            "fhs_aci_har_rv",
+        ),
+        (
             "ETH",
             "vol_1d",
             ForecastValue::Decimal(decimal("0.060000000000")),
             today,
             today + Duration::days(1),
             "garch11_t",
+        ),
+        (
+            "ETH",
+            "var_95_1d",
+            ForecastValue::Decimal(decimal("0.095000000000")),
+            today,
+            today + Duration::days(1),
+            "fhs_aci_garch11_t",
         ),
     ]);
     let store = InMemoryForecastStore::with_forecasts(forecasts);
@@ -845,11 +865,11 @@ async fn portfolio_forecast_matches_manual_correlation_variance_and_fhs_var_with
     let portfolio = report
         .portfolio
         .unwrap_or_else(|reason| panic!("expected portfolio forecast, got {reason:?}"));
-    assert!((portfolio.covered_weight - 0.70).abs() < 1e-12);
+    assert!((portfolio.covered_weight - 0.90).abs() < 1e-12);
     assert_eq!(portfolio.uncovered_assets, vec!["SOL".to_string()]);
 
     let last_day = today_date - Duration::days(1);
-    let first_day = last_day - Duration::days(365);
+    let first_day = start_day + Duration::days(1);
     let btc_map: std::collections::BTreeMap<NaiveDate, Decimal> = btc_daily.into_iter().collect();
     let eth_map: std::collections::BTreeMap<NaiveDate, Decimal> = eth_daily.into_iter().collect();
     let mut btc_returns = Vec::new();
@@ -872,16 +892,18 @@ async fn portfolio_forecast_matches_manual_correlation_variance_and_fhs_var_with
         .unwrap_or_else(|| panic!("variance failed"));
     assert!((portfolio.volatility_1d - expected_variance.sqrt()).abs() < 1e-12);
 
-    let portfolio_returns: Vec<f64> = btc_returns
-        .iter()
-        .zip(&eth_returns)
-        .map(|(btc_r, eth_r)| 0.40 * btc_r + 0.30 * eth_r)
-        .collect();
-    let residuals = ewma_standardized_residuals(&portfolio_returns)
-        .unwrap_or_else(|| panic!("residuals failed"));
+    let aligned_residuals = aligned_ewma_standardized_residuals(&[btc_returns, eth_returns])
+        .unwrap_or_else(|| panic!("aligned residuals failed"));
     for (index, level) in [(0, 0.95_f64), (1, 0.99_f64)] {
-        let expected = filtered_value_at_risk(&residuals, expected_variance, level)
-            .unwrap_or_else(|| panic!("var failed"));
+        let expected = multivariate_filtered_var_es(
+            &weights,
+            &variances,
+            &corr,
+            &aligned_residuals,
+            level,
+            MultivariateFhsMode::Direct,
+        )
+        .unwrap_or_else(|| panic!("multivariate fhs failed"));
         assert!(
             (portfolio.levels[index].value_at_risk.unwrap_or(0.0) - expected.value_at_risk).abs()
                 < 1e-12
@@ -893,6 +915,502 @@ async fn portfolio_forecast_matches_manual_correlation_variance_and_fhs_var_with
                 < 1e-12
         );
     }
+}
+
+#[tokio::test]
+async fn dynamic_snapshot_fallback_two_scopes_and_cash_exclusion() {
+    let today_date = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap_or_default();
+    let now = utc(2026, 12, 20, 10);
+    let today = utc(2026, 12, 20, 0);
+    let clock = FixedClock(now);
+
+    let ledger = InMemoryLedgerStore::default();
+    let t0 = utc(2025, 1, 1, 0);
+    for draft in [
+        cash_draft("10000", t0),
+        trade_draft(EventType::Buy, "BTC", "40", "100", t0),
+        trade_draft(EventType::Buy, "ETH", "20", "100", t0),
+        trade_draft(EventType::Buy, "NEW", "15", "100", t0),
+        trade_draft(EventType::Buy, "TINY", "5", "100", t0),
+        trade_draft(EventType::Buy, "USDC", "1000", "1", t0),
+    ] {
+        record_event(&ledger, &clock, &FixedSalt, draft)
+            .await
+            .unwrap_or_else(|error| panic!("record failed: {error:?}"));
+    }
+
+    let prices = InMemoryPriceStore::default();
+    let start_day = today_date - Duration::days(340);
+    let mut btc_series = Vec::new();
+    let mut eth_series = Vec::new();
+    let mut new_series = Vec::new();
+    let mut btc_price = 100.0_f64;
+    let mut eth_price = 100.0_f64;
+    let mut new_price = 100.0_f64;
+    for step in 0..=339_i64 {
+        let day = start_day + Duration::days(step);
+        if step > 0 {
+            let angle = step as f64 * 0.33;
+            btc_price *= 1.0 + 0.02 * angle.sin();
+            eth_price *= 1.0 + 0.025 * angle.sin() + 0.01 * (angle * 1.9).cos();
+            new_price *= 1.0 + 0.03 * (angle * 1.3).cos();
+        }
+        let hour = day.and_hms_opt(23, 0, 0).unwrap_or_default().and_utc();
+        btc_series.push(HourlyClose {
+            hour_start: hour,
+            close: decimal(&format!("{btc_price:.8}")),
+        });
+        eth_series.push(HourlyClose {
+            hour_start: hour,
+            close: decimal(&format!("{eth_price:.8}")),
+        });
+        if step >= 240 {
+            new_series.push(HourlyClose {
+                hour_start: hour,
+                close: decimal(&format!("{new_price:.8}")),
+            });
+        }
+    }
+    for (asset, series) in [
+        ("BTC", &mut btc_series),
+        ("ETH", &mut eth_series),
+        ("NEW", &mut new_series),
+    ] {
+        series.push(HourlyClose {
+            hour_start: utc(2026, 12, 20, 9),
+            close: decimal("100"),
+        });
+        prices
+            .insert_closes(asset, "binance", series)
+            .await
+            .unwrap_or_else(|error| panic!("insert {asset} failed: {error:?}"));
+    }
+    prices
+        .insert_closes(
+            "TINY",
+            "binance",
+            &[HourlyClose {
+                hour_start: utc(2026, 12, 20, 9),
+                close: decimal("100"),
+            }],
+        )
+        .await
+        .unwrap_or_else(|error| panic!("insert tiny failed: {error:?}"));
+    prices
+        .insert_closes(
+            "USDC",
+            "binance",
+            &[HourlyClose {
+                hour_start: utc(2026, 12, 20, 9),
+                close: decimal("1"),
+            }],
+        )
+        .await
+        .unwrap_or_else(|error| panic!("insert usdc failed: {error:?}"));
+
+    let forecasts = build_stored_forecasts(vec![
+        (
+            "BTC",
+            "vol_1d",
+            ForecastValue::Decimal(decimal("0.040000000000")),
+            today,
+            today + Duration::days(1),
+            "har_rv",
+        ),
+        (
+            "BTC",
+            "var_95_1d",
+            ForecastValue::Decimal(decimal("0.065000000000")),
+            today,
+            today + Duration::days(1),
+            "fhs_aci_har_rv",
+        ),
+        (
+            "ETH",
+            "vol_1d",
+            ForecastValue::Decimal(decimal("0.050000000000")),
+            today,
+            today + Duration::days(1),
+            "garch11_t",
+        ),
+        (
+            "ETH",
+            "var_95_1d",
+            ForecastValue::Decimal(decimal("0.080000000000")),
+            today,
+            today + Duration::days(1),
+            "fhs_aci_garch11_t",
+        ),
+        (
+            "NEW",
+            "vol_1d",
+            ForecastValue::Decimal(decimal("0.070000000000")),
+            today,
+            today + Duration::days(1),
+            SHORT_HISTORY_MODEL,
+        ),
+    ]);
+    let store = InMemoryForecastStore::with_forecasts(forecasts);
+    store
+        .replace_forecast_assets(&[
+            "BTC".to_string(),
+            "ETH".to_string(),
+            "NEW".to_string(),
+            "TINY".to_string(),
+        ])
+        .await
+        .unwrap_or_else(|error| panic!("replace failed: {error:?}"));
+
+    let fresh_snapshot = CorrelationSnapshot {
+        as_of_date: today_date,
+        method: "dcc_garch_lw_cc".to_string(),
+        assets: vec!["BTC".to_string(), "ETH".to_string(), "NEW".to_string()],
+        asset_tiers: vec![
+            SnapshotAssetTier::Core,
+            SnapshotAssetTier::Core,
+            SnapshotAssetTier::ShortHistory,
+        ],
+        matrix_upper: vec![0.5, 0.3, 0.2],
+        fhs_mode: MultivariateFhsMode::CholeskyRecolored,
+        fallback_reason: None,
+    };
+    let snap_store = InMemoryRiskSnapshotStore::with_correlations(vec![fresh_snapshot.clone()]);
+    let attribution = forecast_risk_attribution(&ledger, &prices, &store, &snap_store, &clock)
+        .await
+        .unwrap_or_else(|error| panic!("attribution failed: {error:?}"))
+        .portfolio
+        .unwrap_or_else(|reason| panic!("expected attribution, got {reason:?}"));
+
+    assert_eq!(
+        attribution.correlation_source,
+        CorrelationSource::DynamicSnapshot {
+            method: "dcc_garch_lw_cc".to_string(),
+            as_of_date: today_date,
+            fallback_reason: None,
+        }
+    );
+    assert_eq!(attribution.fhs_mode, MultivariateFhsMode::CholeskyRecolored);
+    assert!((attribution.volatility_covered_weight - 0.95).abs() < 1e-12);
+    assert!((attribution.var_covered_weight - 0.80).abs() < 1e-12);
+    assert_eq!(
+        attribution.volatility_uncovered_assets,
+        vec!["TINY".to_string()]
+    );
+    assert_eq!(
+        attribution.var_uncovered_assets,
+        vec!["NEW".to_string(), "TINY".to_string()]
+    );
+    assert!(attribution
+        .asset_attributions
+        .iter()
+        .find(|item| item.asset == "NEW")
+        .is_some_and(|item| item.short_history && item.component_es.is_empty()));
+    let vol_share_sum: f64 = attribution
+        .asset_attributions
+        .iter()
+        .map(|item| item.volatility_share)
+        .sum();
+    assert!((vol_share_sum - 1.0).abs() < 1e-12);
+
+    let stale_store = InMemoryRiskSnapshotStore::with_correlations(vec![CorrelationSnapshot {
+        as_of_date: today_date - Duration::days(2),
+        ..fresh_snapshot.clone()
+    }]);
+    let stale_attr = forecast_risk_attribution(&ledger, &prices, &store, &stale_store, &clock)
+        .await
+        .unwrap_or_else(|error| panic!("stale attr failed: {error:?}"))
+        .portfolio
+        .unwrap_or_else(|reason| panic!("expected stale fallback, got {reason:?}"));
+    assert_eq!(
+        stale_attr.correlation_source,
+        CorrelationSource::SampleFallback90d
+    );
+
+    let missing_asset_store =
+        InMemoryRiskSnapshotStore::with_correlations(vec![CorrelationSnapshot {
+            assets: vec!["BTC".to_string(), "ETH".to_string()],
+            asset_tiers: vec![SnapshotAssetTier::Core, SnapshotAssetTier::Core],
+            matrix_upper: vec![0.5],
+            ..fresh_snapshot.clone()
+        }]);
+    let missing_attr =
+        forecast_risk_attribution(&ledger, &prices, &store, &missing_asset_store, &clock)
+            .await
+            .unwrap_or_else(|error| panic!("missing asset attr failed: {error:?}"))
+            .portfolio
+            .unwrap_or_else(|reason| panic!("expected missing asset fallback, got {reason:?}"));
+    assert_eq!(
+        missing_attr.correlation_source,
+        CorrelationSource::SampleFallback90d
+    );
+
+    let corrupt_store = InMemoryRiskSnapshotStore::with_correlations(vec![CorrelationSnapshot {
+        matrix_upper: vec![0.95, 0.95, -0.95],
+        ..fresh_snapshot
+    }]);
+    let corrupt_report =
+        forecast_risk_report_with_snapshots(&ledger, &prices, &store, &corrupt_store, &[], &clock)
+            .await
+            .unwrap_or_else(|error| panic!("corrupt fallback failed: {error:?}"));
+    assert!(corrupt_report.portfolio.is_ok());
+}
+
+#[tokio::test]
+async fn market_regime_handles_empty_window_dedup_and_invalid_rows() {
+    let clock = FixedClock(utc(2026, 12, 20, 8));
+    let empty_store = InMemoryRiskSnapshotStore::default();
+    assert_eq!(
+        market_regime(&empty_store, &clock)
+            .await
+            .unwrap_or_else(|error| panic!("empty regime failed: {error:?}")),
+        None
+    );
+
+    let day_old = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap_or_default();
+    let day_1 = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap_or_default();
+    let day_2 = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap_or_default();
+    let day_3 = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap_or_default();
+    let store = InMemoryRiskSnapshotStore::with_regimes(vec![
+        RegimeSnapshot {
+            as_of_date: day_old,
+            asset: "BTC".to_string(),
+            method: "jump_model_k2".to_string(),
+            state_count: 2,
+            state_label: RegimeLabel::Calm,
+            stress_prob: 0.1,
+            jump_penalty: Some(10.0),
+        },
+        RegimeSnapshot {
+            as_of_date: day_2,
+            asset: "ETH".to_string(),
+            method: "jump_model_k2".to_string(),
+            state_count: 2,
+            state_label: RegimeLabel::Stress,
+            stress_prob: 0.9,
+            jump_penalty: Some(10.0),
+        },
+        RegimeSnapshot {
+            as_of_date: day_1,
+            asset: "BTC".to_string(),
+            method: "jump_model_k2".to_string(),
+            state_count: 2,
+            state_label: RegimeLabel::Calm,
+            stress_prob: 0.12,
+            jump_penalty: Some(10.0),
+        },
+        RegimeSnapshot {
+            as_of_date: day_2,
+            asset: "BTC".to_string(),
+            method: "jump_model_k2".to_string(),
+            state_count: 2,
+            state_label: RegimeLabel::Bull,
+            stress_prob: 0.4,
+            jump_penalty: Some(10.0),
+        },
+        RegimeSnapshot {
+            as_of_date: day_3,
+            asset: "BTC".to_string(),
+            method: "jump_model_k2".to_string(),
+            state_count: 2,
+            state_label: RegimeLabel::Stress,
+            stress_prob: 0.91,
+            jump_penalty: Some(10.0),
+        },
+    ]);
+
+    let summary = market_regime(&store, &clock)
+        .await
+        .unwrap_or_else(|error| panic!("regime failed: {error:?}"))
+        .unwrap_or_else(|| panic!("expected regime summary"));
+    assert_eq!(summary.current.as_of_date, day_3);
+    assert_eq!(summary.current.state_label, RegimeLabel::Stress);
+    assert_eq!(summary.history.len(), 2);
+    assert_eq!(summary.history[0].as_of_date, day_1);
+    assert_eq!(summary.history[1].as_of_date, day_3);
+}
+
+#[tokio::test]
+async fn track_record_computes_mean_fz0_only_when_both_var_and_es_are_verified() {
+    let now = utc(2026, 12, 20, 12);
+    let clock = FixedClock(now);
+    let ledger = InMemoryLedgerStore::default();
+    let t0 = utc(2026, 10, 1, 0);
+    record_event(&ledger, &clock, &FixedSalt, cash_draft("10000", t0))
+        .await
+        .unwrap_or_else(|error| panic!("deposit failed: {error:?}"));
+    record_event(
+        &ledger,
+        &clock,
+        &FixedSalt,
+        trade_draft(EventType::Buy, "BTC", "0.1", "50000", t0),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("buy failed: {error:?}"));
+
+    let d1 = utc(2026, 12, 16, 0);
+    let d2 = utc(2026, 12, 17, 0);
+    let d3 = utc(2026, 12, 18, 0);
+    let forecasts = build_stored_forecasts(vec![
+        (
+            "BTC",
+            "vol_1d",
+            ForecastValue::Decimal(decimal("0.025000000000")),
+            d1,
+            d1 + Duration::days(1),
+            "har_rv",
+        ),
+        (
+            "BTC",
+            "var_95_1d",
+            ForecastValue::Decimal(decimal("0.040000000000")),
+            d1,
+            d1 + Duration::days(1),
+            "fhs_aci_har_rv",
+        ),
+        (
+            "BTC",
+            "es_95_1d",
+            ForecastValue::Decimal(decimal("0.055000000000")),
+            d1,
+            d1 + Duration::days(1),
+            "fhs_aci_har_rv",
+        ),
+        (
+            "BTC",
+            "vol_1d",
+            ForecastValue::Decimal(decimal("0.025000000000")),
+            d2,
+            d2 + Duration::days(1),
+            "har_rv",
+        ),
+        (
+            "BTC",
+            "var_95_1d",
+            ForecastValue::Decimal(decimal("0.040000000000")),
+            d2,
+            d2 + Duration::days(1),
+            "fhs_aci_har_rv",
+        ),
+        (
+            "BTC",
+            "es_95_1d",
+            ForecastValue::Decimal(decimal("0.055000000000")),
+            d2,
+            d2 + Duration::days(1),
+            "fhs_aci_har_rv",
+        ),
+        (
+            "BTC",
+            "vol_1d",
+            ForecastValue::Decimal(decimal("0.025000000000")),
+            d3,
+            d3 + Duration::days(1),
+            "har_rv",
+        ),
+        (
+            "BTC",
+            "var_95_1d",
+            ForecastValue::Decimal(decimal("0.040000000000")),
+            d3,
+            d3 + Duration::days(1),
+            "fhs_aci_har_rv",
+        ),
+        (
+            "BTC",
+            "es_95_1d",
+            ForecastValue::Decimal(decimal("0.055000000000")),
+            d3,
+            d3 + Duration::days(1),
+            "fhs_aci_har_rv",
+        ),
+    ]);
+    let store = InMemoryForecastStore::with_forecasts(forecasts);
+    store
+        .replace_forecast_assets(&["BTC".to_string()])
+        .await
+        .unwrap_or_else(|error| panic!("replace failed: {error:?}"));
+
+    let prices = InMemoryPriceStore::default();
+    let build_day = |day_start: DateTime<Utc>, start_p: f64, end_p: f64| {
+        (0..=24_i64)
+            .map(|offset| {
+                let price = start_p * (end_p / start_p).powf(offset as f64 / 24.0);
+                HourlyClose {
+                    hour_start: day_start + Duration::hours(offset - 1),
+                    close: decimal(&format!("{price:.6}")),
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut closes = Vec::new();
+    closes.extend(build_day(d1, 100.0, 94.0));
+    closes.extend(build_day(d2, 94.0, 96.0));
+    closes.extend(build_day(d3, 96.0, 90.0));
+    closes.push(HourlyClose {
+        hour_start: utc(2026, 12, 20, 11),
+        close: decimal("50000"),
+    });
+    prices
+        .insert_closes("BTC", "binance", &closes)
+        .await
+        .unwrap_or_else(|error| panic!("insert closes failed: {error:?}"));
+
+    let anchors = vec![
+        make_anchor_record(
+            FORECAST_STREAM,
+            1,
+            1,
+            3,
+            AnchorStatus::Confirmed,
+            Some(d1 + Duration::hours(4)),
+        ),
+        make_anchor_record(
+            FORECAST_STREAM,
+            2,
+            4,
+            5,
+            AnchorStatus::Confirmed,
+            Some(d2 + Duration::hours(4)),
+        ),
+        make_anchor_record(
+            FORECAST_STREAM,
+            3,
+            6,
+            6,
+            AnchorStatus::Confirmed,
+            Some(d2 + Duration::days(1) + Duration::hours(2)),
+        ),
+        make_anchor_record(
+            FORECAST_STREAM,
+            4,
+            7,
+            9,
+            AnchorStatus::Confirmed,
+            Some(d3 + Duration::hours(4)),
+        ),
+    ];
+
+    let report = forecast_risk_report(&ledger, &prices, &store, &anchors, &clock)
+        .await
+        .unwrap_or_else(|error| panic!("report failed: {error:?}"));
+    let track = &report.track_record[0];
+    let cov95 = track
+        .coverage
+        .iter()
+        .find(|item| item.level == 95)
+        .unwrap_or_else(|| panic!("missing 95 coverage"));
+    assert_eq!(cov95.observations, 3);
+    assert_eq!(cov95.fz0_observations, 2);
+
+    let r1 = (94.0_f64 / 100.0_f64).ln();
+    let r3 = (90.0_f64 / 96.0_f64).ln();
+    let expected = average_fz0_loss(&[(r1, 0.04, 0.055), (r3, 0.04, 0.055)], 0.95)
+        .unwrap_or_else(|| panic!("expected fz0 failed"));
+    assert!(
+        (cov95.mean_fz0.unwrap_or(0.0) - expected).abs() < 1e-4,
+        "mean_fz0 {:?} vs expected {expected}",
+        cov95.mean_fz0
+    );
 }
 
 #[tokio::test]

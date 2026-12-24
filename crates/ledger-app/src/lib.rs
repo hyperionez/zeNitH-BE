@@ -10,6 +10,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 mod anchor;
+mod anomalies;
 mod assistant;
 mod backtest;
 mod cache;
@@ -35,12 +36,14 @@ mod query;
 mod rebalance;
 mod reconcile;
 mod risk;
+mod risk_snapshots;
 mod simulate;
 mod system;
 mod tools;
 mod use_cases;
 mod valuation;
 
+pub use analytics::risk_attribution::MultivariateFhsMode;
 pub use anchor::{
     anchor_due, anchor_overview, clip_error, hex_text, parse_hash, parse_hex_bytes,
     run_anchor_cycle, run_forecast_anchor_cycle, verify_history_against_chain,
@@ -52,6 +55,16 @@ pub use anchor::{
     ANCHOR_MAX_AGE, FORECAST_STREAM, LEDGER_STREAM, MAX_ANCHOR_ERROR_CHARS, MAX_PERP_INDICES,
     MAX_PROOF_SIBLINGS, MAX_RPC_URL_BYTES, MAX_STREAM, PROOF_PACKAGE_VERSION, RECEIPT_FIRST_WAIT,
     RECEIPT_MAX_WAIT, RECEIPT_TOTAL_WAIT, SUBMITTED_STALE_AFTER,
+};
+pub use anomalies::{
+    anomaly_report, confirm_transaction_anomaly, list_transaction_anomaly_confirmations,
+    transaction_anomalies, unconfirm_transaction_anomaly, AnomalyReport, EcodFeatureKind,
+    InMemoryTransactionAnomalyConfirmationStore, TransactionAnomaly, TransactionAnomalyCode,
+    TransactionAnomalyConfirmation, TransactionAnomalyConfirmationStore, TransactionAnomalyLayer,
+    TransactionAnomalyStatus, COIN_ID_PRICE_DEVIATION_THRESHOLD, FEE_MIN_NOTIONAL_USD,
+    FEE_RATIO_THRESHOLD, LIQUID_PRICE_DEVIATION_THRESHOLD, MARKET_ANOMALY_WINDOW_DAYS,
+    MAX_ANOMALY_CONFIRMATION_NOTE_CHARS, MAX_ANOMALY_CONFIRMATION_ROWS,
+    NEAR_DUPLICATE_QTY_TOLERANCE, NEAR_DUPLICATE_WINDOW_SECONDS, PRICE_MATCH_MAX_HOURS,
 };
 pub use assistant::{
     ask_assistant, data_version, AskAssistantRequest, AssistantLocale, AssistantReply, ChatTurn,
@@ -98,10 +111,13 @@ pub use forecast::{
     STABLE_ASSETS,
 };
 pub use forecast_report::{
-    anchor_timing, es_target, forecast_risk_report, var_target, AnchorTiming, AssetForecast,
-    AssetTrackRecord, CoverageSummary, ForecastRiskReport, LevelForecast, PortfolioForecast,
-    TrackDay, CORRELATION_WINDOW_DAYS, RESIDUAL_WINDOW_DAYS, SHORT_HISTORY_MODEL,
-    TARGET_VOLATILITY_1D, TARGET_VOLATILITY_7D, TRACK_RECORD_DAYS, VAR_LEVELS,
+    anchor_timing, es_target, forecast_risk_attribution, forecast_risk_report,
+    forecast_risk_report_with_snapshots, var_target, AnchorTiming, AssetForecast,
+    AssetRiskAttribution, AssetTrackRecord, CorrelationSource, CoverageSummary,
+    ForecastRiskAttributionReport, ForecastRiskReport, LevelForecast, PortfolioForecast,
+    PortfolioRiskAttribution, TailCount, TrackDay, BTC_FACTOR_ASSET, CORRELATION_WINDOW_DAYS,
+    RESIDUAL_WINDOW_DAYS, SHORT_HISTORY_MODEL, TARGET_VOLATILITY_1D, TARGET_VOLATILITY_7D,
+    TRACK_RECORD_DAYS, VAR_LEVELS,
 };
 pub use import_drafts::{
     image_mime_type, import_csv, import_csv_with_llm_mapping, import_screenshot, CsvPreset,
@@ -179,6 +195,12 @@ pub use risk::{
     asset_daily_returns, first_event_day, risk_report, AnalyticsReturns, BenchmarkMetrics,
     DailyCloses, EquityPoint, ExcludedAsset, ExclusionReason, ForwardRisk, HistoricalRisk,
     PerformanceMetrics, RiskReport, RiskWindow, Undefined, WeightedAsset,
+};
+pub use risk_snapshots::{
+    market_regime, CorrelationSnapshot, InMemoryRiskSnapshotStore, MarketAnomaly,
+    MarketAnomalyDirection, MarketAnomalySignal, MarketRegimeSummary, RegimeLabel, RegimeSnapshot,
+    RiskSnapshotStore, SnapshotAssetTier, MAX_MARKET_ANOMALY_ROWS, MAX_SNAPSHOT_AGE_DAYS,
+    MAX_SNAPSHOT_ASSETS, REGIME_ASSET, REGIME_HISTORY_DAYS,
 };
 pub use simulate::MAX_SIMULATED_TRADES;
 pub use system::{OsSaltSource, SystemClock, SystemSleeper};
