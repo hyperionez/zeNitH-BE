@@ -15,12 +15,14 @@ use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{PgConnection, Row};
 
 mod anchors;
+mod anomalies;
 mod demo;
 mod forecasts;
 mod knowledge;
 mod llm;
 mod proposals;
 mod reconciliation;
+mod risk_snapshots;
 
 pub use anchors::PostgresStreamLock;
 
