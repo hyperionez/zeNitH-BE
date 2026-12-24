@@ -7,6 +7,9 @@ use rust_decimal::Decimal;
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
+use crate::anomalies::{
+    TransactionAnomalyCode, TransactionAnomalyConfirmation, TransactionAnomalyConfirmationStore,
+};
 use crate::categories::{AssetCategory, CategoryOrigin, CategoryStore, StoredCategory};
 use crate::exchange::{
     ExchangeFill, ExchangeFillStore, ExchangeId, ExchangeSyncCursor, ReconciliationResolution,
@@ -17,6 +20,9 @@ use crate::knowledge::KnowledgeIndexStore;
 use crate::llm::{CachedAnswer, LlmCacheStore, LlmCall, LlmCallStore, LlmTelemetry};
 use crate::market::{
     HourRange, HourlyClose, PriceInterval, PricePoint, PriceStore, Settings, SettingsStore,
+};
+use crate::risk_snapshots::{
+    CorrelationSnapshot, MarketAnomaly, RegimeSnapshot, RiskSnapshotStore,
 };
 use crate::{
     AppError, ApprovedProposalBatch, EventFilter, EventPage, EventView, ExportedEvent,
@@ -414,6 +420,55 @@ impl<S: ForecastStore> ForecastStore for CachedLedgerStore<S> {
 
     async fn replace_forecast_assets(&self, assets: &[String]) -> Result<(), AppError> {
         self.inner.replace_forecast_assets(assets).await
+    }
+}
+
+impl<S: RiskSnapshotStore> RiskSnapshotStore for CachedLedgerStore<S> {
+    async fn latest_correlation_snapshot(
+        &self,
+        as_of: NaiveDate,
+    ) -> Result<Option<CorrelationSnapshot>, AppError> {
+        self.inner.latest_correlation_snapshot(as_of).await
+    }
+
+    async fn regime_history(
+        &self,
+        asset: &str,
+        since: NaiveDate,
+        until: NaiveDate,
+    ) -> Result<Vec<RegimeSnapshot>, AppError> {
+        self.inner.regime_history(asset, since, until).await
+    }
+
+    async fn market_anomalies(
+        &self,
+        since: NaiveDate,
+        until: NaiveDate,
+    ) -> Result<Vec<MarketAnomaly>, AppError> {
+        self.inner.market_anomalies(since, until).await
+    }
+}
+
+impl<S: TransactionAnomalyConfirmationStore> TransactionAnomalyConfirmationStore
+    for CachedLedgerStore<S>
+{
+    async fn load_confirmations(&self) -> Result<Vec<TransactionAnomalyConfirmation>, AppError> {
+        self.inner.load_confirmations().await
+    }
+
+    async fn upsert_confirmation(
+        &self,
+        confirmation: &TransactionAnomalyConfirmation,
+    ) -> Result<TransactionAnomalyConfirmation, AppError> {
+        self.inner.upsert_confirmation(confirmation).await
+    }
+
+    async fn delete_confirmation(
+        &self,
+        seq: u64,
+        code: TransactionAnomalyCode,
+    ) -> Result<bool, AppError> {
+        self.inner.delete_confirmation(seq, code).await
     }
 }
 
