@@ -57,6 +57,15 @@ services:
       PGUSER: ${ML_POSTGRES_USER:-ledger_ml}
       PGPASSWORD: ${ML_POSTGRES_PASSWORD:-}
       ML_GIT_COMMIT: ${ML_TAG:-local}
+      ML_CHRONOS_ENABLED: ${ML_CHRONOS_ENABLED:-true}
+      ML_CHRONOS_OFFLINE: ${ML_CHRONOS_OFFLINE:-false}
+      ML_CHRONOS_THREADS: ${ML_CHRONOS_THREADS:-4}
+    volumes:
+      - ml-models:/models
+    mem_limit: 2g
+    cpus: 4
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     healthcheck:
       disable: true
     depends_on:
