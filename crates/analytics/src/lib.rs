@@ -1,4 +1,6 @@
+pub mod ecod;
 pub mod forecast_risk;
+pub mod risk_attribution;
 
 pub const PERIODS_PER_YEAR: f64 = 365.0;
 
