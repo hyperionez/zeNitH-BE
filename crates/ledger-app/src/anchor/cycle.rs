@@ -10,9 +10,10 @@ use super::checks::{
 use super::{
     alarm, anchor_error, AnchorConfig, AnchorFailureKind, AnchorKey, AnchorReceipt, AnchorRecord,
     AnchorStatus, AnchorStore, AnchorSubmission, ChainAnchor, ChainConfirmation, ChainErrorKind,
-    ChainItem, OnChainStream, FORECAST_STREAM, LEDGER_STREAM, RECEIPT_FIRST_WAIT, RECEIPT_MAX_WAIT,
-    RECEIPT_TOTAL_WAIT, SUBMITTED_STALE_AFTER,
+    ChainItem, OnChainStream, EXPERIMENT_STREAM, FORECAST_STREAM, LEDGER_STREAM,
+    RECEIPT_FIRST_WAIT, RECEIPT_MAX_WAIT, RECEIPT_TOTAL_WAIT, SUBMITTED_STALE_AFTER,
 };
+use crate::experiment::{verify_experiment_links, ExperimentStore};
 use crate::forecast::{verify_forecast_links, ForecastStore};
 use crate::use_cases::{event_count, verify_links};
 use crate::{AppError, Clock, LedgerStore, Sleeper, StoredEvent};
@@ -82,6 +83,32 @@ pub async fn run_forecast_anchor_cycle(
         clock,
         &config,
         FORECAST_STREAM,
+        &stored,
+    )
+    .await
+}
+
+pub async fn run_experiment_anchor_cycle(
+    experiments: &impl ExperimentStore,
+    store: &impl AnchorStore,
+    chain: &impl ChainAnchor,
+    sleeper: &impl Sleeper,
+    clock: &impl Clock,
+) -> Result<AnchorCycleOutcome, AppError> {
+    let config = checked_config(store, chain).await?;
+    let _stream_lock = lock_stream(store, EXPERIMENT_STREAM).await?;
+    let stored = experiments.load_experiments().await?;
+    verify_experiment_links(&stored).map_err(|error| match error {
+        AppError::Tampered { seq, reason } => alarm(format!("experiment #{seq}: {reason}")),
+        other => other,
+    })?;
+    run_locked_cycle(
+        store,
+        chain,
+        sleeper,
+        clock,
+        &config,
+        EXPERIMENT_STREAM,
         &stored,
     )
     .await

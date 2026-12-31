@@ -12,8 +12,8 @@ mod proof;
 mod schedule;
 
 pub use cycle::{
-    run_anchor_cycle, run_forecast_anchor_cycle, verify_history_against_chain, AnchorCycleOutcome,
-    ChainHistory,
+    run_anchor_cycle, run_experiment_anchor_cycle, run_forecast_anchor_cycle,
+    verify_history_against_chain, AnchorCycleOutcome, ChainHistory,
 };
 pub use proof::{
     verify_proof_package, verify_record, ProofCheck, ProofPackage, PROOF_PACKAGE_VERSION,
@@ -27,6 +27,7 @@ use crate::AppError;
 
 pub const LEDGER_STREAM: u8 = 0;
 pub const FORECAST_STREAM: u8 = ledger_hash::FORECAST_STREAM;
+pub const EXPERIMENT_STREAM: u8 = ledger_hash::EXPERIMENT_STREAM;
 pub const MAX_STREAM: u8 = 2;
 pub const MAX_PERP_INDICES: usize = 16;
 pub const MAX_PROOF_SIBLINGS: usize = 64;

@@ -20,6 +20,7 @@ mod cost_basis;
 mod coverage;
 mod exchange;
 mod exchange_csv;
+mod experiment;
 mod exposure;
 mod forecast;
 mod forecast_report;
@@ -46,13 +47,14 @@ mod valuation;
 pub use analytics::risk_attribution::MultivariateFhsMode;
 pub use anchor::{
     anchor_due, anchor_overview, clip_error, hex_text, parse_hash, parse_hex_bytes,
-    run_anchor_cycle, run_forecast_anchor_cycle, verify_history_against_chain,
-    verify_proof_package, verify_record, AnchorConfig, AnchorCycleOutcome, AnchorDueReason,
-    AnchorFailure, AnchorFailureKind, AnchorKey, AnchorOverview, AnchorReceipt, AnchorRecord,
-    AnchorSchedule, AnchorStatus, AnchorStore, AnchorSubmission, ChainAnchor, ChainClientError,
-    ChainConfirmation, ChainErrorKind, ChainHistory, ChainItem, ContractAddress, LedgerTamper,
-    OnChainAnchor, OnChainStream, PriceSnapshot, ProofCheck, ProofPackage, ANCHOR_EVENT_THRESHOLD,
-    ANCHOR_MAX_AGE, FORECAST_STREAM, LEDGER_STREAM, MAX_ANCHOR_ERROR_CHARS, MAX_PERP_INDICES,
+    run_anchor_cycle, run_experiment_anchor_cycle, run_forecast_anchor_cycle,
+    verify_history_against_chain, verify_proof_package, verify_record, AnchorConfig,
+    AnchorCycleOutcome, AnchorDueReason, AnchorFailure, AnchorFailureKind, AnchorKey,
+    AnchorOverview, AnchorReceipt, AnchorRecord, AnchorSchedule, AnchorStatus, AnchorStore,
+    AnchorSubmission, ChainAnchor, ChainClientError, ChainConfirmation, ChainErrorKind,
+    ChainHistory, ChainItem, ContractAddress, LedgerTamper, OnChainAnchor, OnChainStream,
+    PriceSnapshot, ProofCheck, ProofPackage, ANCHOR_EVENT_THRESHOLD, ANCHOR_MAX_AGE,
+    EXPERIMENT_STREAM, FORECAST_STREAM, LEDGER_STREAM, MAX_ANCHOR_ERROR_CHARS, MAX_PERP_INDICES,
     MAX_PROOF_SIBLINGS, MAX_RPC_URL_BYTES, MAX_STREAM, PROOF_PACKAGE_VERSION, RECEIPT_FIRST_WAIT,
     RECEIPT_MAX_WAIT, RECEIPT_TOTAL_WAIT, SUBMITTED_STALE_AFTER,
 };
@@ -97,6 +99,10 @@ pub use exchange::{
 pub use exchange_csv::{
     import_exchange_statement_csv, parse_statement_csv, ParsedStatement, StatementCsvPreset,
     StatementImportReport, MAX_STATEMENT_CSV_BYTES, MAX_STATEMENT_CSV_ROWS,
+};
+pub use experiment::{
+    record_experiment, verify_experiment_links, ExperimentDraft, ExperimentStore,
+    InMemoryExperimentStore, StoredExperiment,
 };
 pub use exposure::{
     asset_correlations, asset_market_stats, stress_test, AssetMarketStats, AssetShock,
