@@ -82,7 +82,7 @@ async fn migrations_0017_to_0020_round_trip_snapshots_and_confirmations() {
         .applied_versions()
         .await
         .unwrap_or_else(|error| panic!("applied_versions failed: {error}"));
-    assert_eq!(versions.last().copied(), Some(21));
+    assert_eq!(versions.last().copied(), Some(23));
 
     let cov_run = insert_model_run(&database.pool, "covariance", "dcc_garch_lw_cc", "MARKET").await;
     let d1 = day(2026, 12, 18);
