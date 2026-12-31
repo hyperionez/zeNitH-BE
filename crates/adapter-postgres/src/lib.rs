@@ -17,6 +17,7 @@ use sqlx::{PgConnection, Row};
 mod anchors;
 mod anomalies;
 mod demo;
+mod experiments;
 mod forecasts;
 mod knowledge;
 mod llm;
@@ -124,7 +125,9 @@ pub struct PostgresLedgerStore {
 
 impl PostgresLedgerStore {
     pub async fn connect(database_url: &str) -> Result<Self, AppError> {
-        let pool = PgPool::connect(database_url).await.map_err(store_error)?;
+        let pool = PgPool::connect(database_url)
+            .await
+            .map_err(connection_error)?;
         Ok(Self::from_pool(pool))
     }
 
@@ -704,6 +707,23 @@ fn parse_event_type(name: &str) -> Result<EventType, AppError> {
 
 fn store_error(error: impl Display) -> AppError {
     AppError::Store(error.to_string())
+}
+
+fn connection_error(error: sqlx::Error) -> AppError {
+    let reason = match &error {
+        sqlx::Error::Configuration(_) => "pengaturan koneksi database tidak sah",
+        sqlx::Error::PoolTimedOut => "koneksi database melewati batas waktu",
+        sqlx::Error::Io(_) => "server database tidak terjangkau",
+        sqlx::Error::Tls(_) => "TLS ke database gagal",
+        _ => "koneksi database gagal",
+    };
+    match error
+        .as_database_error()
+        .and_then(|database| database.code())
+    {
+        Some(code) => AppError::Store(format!("{reason}{SQLSTATE_OPEN}{code}{SQLSTATE_CLOSE}")),
+        None => store_error(reason),
+    }
 }
 
 fn database_error(error: sqlx::Error) -> AppError {
