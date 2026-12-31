@@ -4,8 +4,14 @@ use serde::Serialize;
 use sha3::{Digest, Keccak256};
 use thiserror::Error;
 
+mod experiment;
 mod forecast;
 
+pub use experiment::{
+    canonical_experiment_payload, ExperimentKind, ExperimentRecord, EXPERIMENT_HASH_VERSION_V1,
+    EXPERIMENT_STREAM, MAX_EXPERIMENT_ID_CHARS, MAX_EXPERIMENT_NOTE_CHARS, MAX_GIT_COMMIT_CHARS,
+    MIN_EXPERIMENT_ID_CHARS,
+};
 pub use forecast::{
     canonical_forecast_payload, ForecastRecord, ForecastValue, FORECAST_DECIMAL_PLACES,
     FORECAST_HASH_VERSION_V1, FORECAST_STREAM, MAX_FORECAST_ASSET_CHARS, MAX_FORECAST_TOKEN_CHARS,
