@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 ledger-app.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 secrecy.workspace = true
