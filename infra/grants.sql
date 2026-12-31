@@ -23,6 +23,7 @@ GRANT SELECT, INSERT, UPDATE ON TABLE anchor_settings TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE (from_seq, to_seq, merkle_root, head_hash, tx_hash, block_number, block_time, status, error, created_at) ON TABLE anchors TO :"runtime_role";
 GRANT SELECT, INSERT ON TABLE anchor_prices TO :"runtime_role";
 GRANT SELECT ON TABLE forecasts TO :"runtime_role";
+GRANT SELECT, INSERT ON TABLE experiment_records TO :"runtime_role";
 GRANT SELECT ON TABLE model_runs TO :"runtime_role";
 GRANT SELECT, INSERT, DELETE ON TABLE forecast_assets TO :"runtime_role";
 GRANT SELECT ON TABLE correlation_snapshots TO :"runtime_role";
