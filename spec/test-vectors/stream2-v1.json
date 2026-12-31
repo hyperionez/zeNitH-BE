@@ -1,0 +1,313 @@
+{
+  "stream": 2,
+  "hash_version": 1,
+  "genesis": "0x0000000000000000000000000000000000000000000000000000000000000000",
+  "records": [
+    {
+      "record": {
+        "seq": 1,
+        "record_id": "00000000-0000-0000-0000-000000030001",
+        "created_at": "2026-02-01T03:04:05.123456Z",
+        "experiment_id": "r1-rlvr-taskb-001",
+        "kind": "preregistration",
+        "protocol_hash": "9e4d3b44e6558679b011f3a558673c434415020151396aa73e0aa9eacbede8bf",
+        "testset_hash": "26bfb924f3809dbeac8474749ec6e26526a0a141237ca2009e83f48db449e154",
+        "git_commit": "0123456789abcdef0123456789abcdef01234567",
+        "note": "Pre-registration before any training step."
+      },
+      "salt": "0x504c387ca0d74874fe288e05ad3682e76c2ca70f0a863cc4adf70299141f4526",
+      "payload": "{\"created_at\":\"2026-02-01T03:04:05.123456Z\",\"experiment_id\":\"r1-rlvr-taskb-001\",\"git_commit\":\"0123456789abcdef0123456789abcdef01234567\",\"kind\":\"preregistration\",\"note\":\"Pre-registration before any training step.\",\"protocol_hash\":\"9e4d3b44e6558679b011f3a558673c434415020151396aa73e0aa9eacbede8bf\",\"record_id\":\"00000000-0000-0000-0000-000000030001\",\"seq\":1,\"stream\":2,\"testset_hash\":\"26bfb924f3809dbeac8474749ec6e26526a0a141237ca2009e83f48db449e154\",\"v\":1}",
+      "leaf_hash": "0xe057497ed0cd8a57760578bb2192141f02a4ea1ad2978a5c55f50d279558cc84",
+      "chain_hash": "0x601d099a307b9dd1b759cfb6f36859104936d7d4666c76c9154f52f5a60f2586"
+    },
+    {
+      "record": {
+        "seq": 2,
+        "record_id": "00000000-0000-0000-0000-000000030002",
+        "created_at": "2026-02-02T03:04:05.123456Z",
+        "experiment_id": "r1-rlvr-taskb-001",
+        "kind": "amendment",
+        "protocol_hash": "8503956ad0572fd347a64286a260cc7a2563f48857d9d9b7c0aa8ebf8b02341c",
+        "testset_hash": "26bfb924f3809dbeac8474749ec6e26526a0a141237ca2009e83f48db449e154",
+        "git_commit": "v0.13.0-rlvr",
+        "note": "Perubahan: lr 5e-6 → 2e-6, “kutip” \"ganda\" \\ backslash\nbaris baru\ttab é 漢字 🧪"
+      },
+      "salt": "0x61994a581912d291402b0c6467d34b07fd888b37ea482e678be7377f61af11f1",
+      "payload": "{\"created_at\":\"2026-02-02T03:04:05.123456Z\",\"experiment_id\":\"r1-rlvr-taskb-001\",\"git_commit\":\"v0.13.0-rlvr\",\"kind\":\"amendment\",\"note\":\"Perubahan: lr 5e-6 → 2e-6, “kutip” \\\"ganda\\\" \\\\ backslash\\nbaris baru\\ttab é 漢字 🧪\",\"protocol_hash\":\"8503956ad0572fd347a64286a260cc7a2563f48857d9d9b7c0aa8ebf8b02341c\",\"record_id\":\"00000000-0000-0000-0000-000000030002\",\"seq\":2,\"stream\":2,\"testset_hash\":\"26bfb924f3809dbeac8474749ec6e26526a0a141237ca2009e83f48db449e154\",\"v\":1}",
+      "leaf_hash": "0x4cbd62f5fe97427f8e3bfc51843c522c8c399f97a1722b66cec6519711be1add",
+      "chain_hash": "0xe1bdf0a984761d967a63b2f15c8be32f86e5d465b8ad8cf3bfc5cdbd8399a6e3"
+    },
+    {
+      "record": {
+        "seq": 3,
+        "record_id": "00000000-0000-0000-0000-000000030003",
+        "created_at": "2026-02-03T03:04:05.123456Z",
+        "experiment_id": "r1-rlvr-taskb-001",
+        "kind": "result",
+        "protocol_hash": "6dda0255c38686abb5070e045e0a8a66a29b338d6a157e39b17b42d21a383c9b",
+        "testset_hash": "26bfb924f3809dbeac8474749ec6e26526a0a141237ca2009e83f48db449e154",
+        "git_commit": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "note": "Negative result recorded as is."
+      },
+      "salt": "0x01eb0be00478ad0a2e952f0811ac2eff42c2ec09f79246ed56fd217ebf4d2798",
+      "payload": "{\"created_at\":\"2026-02-03T03:04:05.123456Z\",\"experiment_id\":\"r1-rlvr-taskb-001\",\"git_commit\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"kind\":\"result\",\"note\":\"Negative result recorded as is.\",\"protocol_hash\":\"6dda0255c38686abb5070e045e0a8a66a29b338d6a157e39b17b42d21a383c9b\",\"record_id\":\"00000000-0000-0000-0000-000000030003\",\"seq\":3,\"stream\":2,\"testset_hash\":\"26bfb924f3809dbeac8474749ec6e26526a0a141237ca2009e83f48db449e154\",\"v\":1}",
+      "leaf_hash": "0x5c54bcc7dc8dbbb8f12f7460247f796fb1cb7635cf2d1dad321744b4ca3403a3",
+      "chain_hash": "0x658fa922039acdcc8a63e7ebc302918f2353b2091e94ed02c223e9db45bdbc4c"
+    },
+    {
+      "record": {
+        "seq": 4,
+        "record_id": "00000000-0000-0000-0000-000000030004",
+        "created_at": "2026-02-04T03:04:05.000000Z",
+        "experiment_id": "r2.direction_002",
+        "kind": "preregistration",
+        "protocol_hash": "2e3f3c8f814f4ccc1df16a1e0f58a8a9bf18d4e1bc8e1f452eae4c1f1aa7f6b6",
+        "testset_hash": null,
+        "git_commit": "x",
+        "note": ""
+      },
+      "salt": "0xdcbda521e8af9b01f45d0f93beb58ae09a14844dd5edfd77133fe4e254bc768e",
+      "payload": "{\"created_at\":\"2026-02-04T03:04:05.000000Z\",\"experiment_id\":\"r2.direction_002\",\"git_commit\":\"x\",\"kind\":\"preregistration\",\"note\":\"\",\"protocol_hash\":\"2e3f3c8f814f4ccc1df16a1e0f58a8a9bf18d4e1bc8e1f452eae4c1f1aa7f6b6\",\"record_id\":\"00000000-0000-0000-0000-000000030004\",\"seq\":4,\"stream\":2,\"testset_hash\":null,\"v\":1}",
+      "leaf_hash": "0xc1c867c73eefd8b192f92b64620089ea1be05bc52041ee256ae5b8d2822df7f6",
+      "chain_hash": "0x8d89d8e5423a429542822485fec3e071261ed09af0b23186ba33ada7bfc49884"
+    },
+    {
+      "record": {
+        "seq": 5,
+        "record_id": "00000000-0000-0000-0000-000000030005",
+        "created_at": "2026-02-05T03:04:05.123456Z",
+        "experiment_id": "r2.direction_002",
+        "kind": "result",
+        "protocol_hash": "d81a98f55e15c6fba4542dbbeecdf75ff0da110433da1b82b3e052c057409901",
+        "testset_hash": null,
+        "git_commit": "0123456789abcdef0123456789abcdef01234567",
+        "note": "control \u0001\u001f\b\f\r slash / <tag> &   "
+      },
+      "salt": "0x8047becdd21b62cc4dff5bb2da8e2054e4ae656fa8a7dcddc8000b5ae58ca6ad",
+      "payload": "{\"created_at\":\"2026-02-05T03:04:05.123456Z\",\"experiment_id\":\"r2.direction_002\",\"git_commit\":\"0123456789abcdef0123456789abcdef01234567\",\"kind\":\"result\",\"note\":\"control \\u0001\\u001f\\b\\f\\r slash / <tag> &   \",\"protocol_hash\":\"d81a98f55e15c6fba4542dbbeecdf75ff0da110433da1b82b3e052c057409901\",\"record_id\":\"00000000-0000-0000-0000-000000030005\",\"seq\":5,\"stream\":2,\"testset_hash\":null,\"v\":1}",
+      "leaf_hash": "0xee4fe80ab628de24e7837dd7bdc03649125d295aa777f788fde74e0ffca83eb2",
+      "chain_hash": "0x1f77a0a48e824143372254bcb0032773585679c70e35e27383e295f87959a8bb"
+    },
+    {
+      "record": {
+        "seq": 6,
+        "record_id": "00000000-0000-0000-0000-000000030006",
+        "created_at": "2026-02-06T03:04:05.123456Z",
+        "experiment_id": "ab",
+        "kind": "preregistration",
+        "protocol_hash": "510f0812336ffff426cc5c9f72836f490ccea0ba0d9f160684fdd5bd64656f3b",
+        "testset_hash": "6f7c1727b0cfa26bc6919369b8ba0587afebe27bdfa19273ece6bd0fa0d129b3",
+        "git_commit": "v0.13.0-rlvr",
+        "note": "shortest experiment id"
+      },
+      "salt": "0x939832eca12bcf1a9102243c827423e18fcf271ae3a140de0a4574cbd9beffc0",
+      "payload": "{\"created_at\":\"2026-02-06T03:04:05.123456Z\",\"experiment_id\":\"ab\",\"git_commit\":\"v0.13.0-rlvr\",\"kind\":\"preregistration\",\"note\":\"shortest experiment id\",\"protocol_hash\":\"510f0812336ffff426cc5c9f72836f490ccea0ba0d9f160684fdd5bd64656f3b\",\"record_id\":\"00000000-0000-0000-0000-000000030006\",\"seq\":6,\"stream\":2,\"testset_hash\":\"6f7c1727b0cfa26bc6919369b8ba0587afebe27bdfa19273ece6bd0fa0d129b3\",\"v\":1}",
+      "leaf_hash": "0xb261ba2ca91f8acc096af8dff745573d3aa833a1af61ceec9c967303d1ddb80e",
+      "chain_hash": "0x4143724b19384f3200f3c51575c7044225f90fb2989598335e8785b69019e64a"
+    },
+    {
+      "record": {
+        "seq": 7,
+        "record_id": "00000000-0000-0000-0000-000000030007",
+        "created_at": "2026-02-07T03:04:05.123456Z",
+        "experiment_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "amendment",
+        "protocol_hash": "0cb97439de0c480ba0d99d2fdff8d2f62404b127b9c1c47c45dff7589e7409e5",
+        "testset_hash": "4087f923a8a8e0347a42b29888197e19fb68b126f044a8fbb5d59a79b8c215fa",
+        "git_commit": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "note": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+      },
+      "salt": "0x2d34fb574a00cd694fa17f27b397f6bf3d44a64c989b6237f3e0ba550f013106",
+      "payload": "{\"created_at\":\"2026-02-07T03:04:05.123456Z\",\"experiment_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"git_commit\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"kind\":\"amendment\",\"note\":\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"protocol_hash\":\"0cb97439de0c480ba0d99d2fdff8d2f62404b127b9c1c47c45dff7589e7409e5\",\"record_id\":\"00000000-0000-0000-0000-000000030007\",\"seq\":7,\"stream\":2,\"testset_hash\":\"4087f923a8a8e0347a42b29888197e19fb68b126f044a8fbb5d59a79b8c215fa\",\"v\":1}",
+      "leaf_hash": "0xce3562dea12aae6385808c1cd77d790c10be9a12e2fbdab6f191ebb458d06d65",
+      "chain_hash": "0xd58c2c40ec9b8caa2750a3a4158d59c327e2a8b49823cb99740258520b6e9f30"
+    },
+    {
+      "record": {
+        "seq": 8,
+        "record_id": "00000000-0000-0000-0000-000000030008",
+        "created_at": "2026-02-08T03:04:05.123456Z",
+        "experiment_id": "ab",
+        "kind": "result",
+        "protocol_hash": "5b0fe505f83d8b282171c5e1757013675c2272ffdada1cef4769fd0ca922f6c5",
+        "testset_hash": null,
+        "git_commit": "x",
+        "note": "  leading and trailing  "
+      },
+      "salt": "0xf29fe6da7a6bca77d8c7ca1a4201ff43ff2932fe35d446589219f113a76b87be",
+      "payload": "{\"created_at\":\"2026-02-08T03:04:05.123456Z\",\"experiment_id\":\"ab\",\"git_commit\":\"x\",\"kind\":\"result\",\"note\":\"  leading and trailing  \",\"protocol_hash\":\"5b0fe505f83d8b282171c5e1757013675c2272ffdada1cef4769fd0ca922f6c5\",\"record_id\":\"00000000-0000-0000-0000-000000030008\",\"seq\":8,\"stream\":2,\"testset_hash\":null,\"v\":1}",
+      "leaf_hash": "0x4f42099007c4170af43e18e47a9589b55f4b4b5072001e498187315e61a30c1a",
+      "chain_hash": "0x6162bf3cf1b0c64f17688a40ccdc699b1892119b07e0ca36a49eb0fa814a809c"
+    },
+    {
+      "record": {
+        "seq": 9,
+        "record_id": "00000000-0000-0000-0000-000000030009",
+        "created_at": "2026-02-09T03:04:05.123456Z",
+        "experiment_id": "r1-rlvr-taskb-002",
+        "kind": "preregistration",
+        "protocol_hash": "353b0f344078eb2feee38f35abd9c66c8c89e9c02d7db9f2c5093b3be9560eba",
+        "testset_hash": "dac55e017ef6204f9819c6dfb3d38e8820b1a5f7969903a134e59fe18b33f51e",
+        "git_commit": "0123456789abcdef0123456789abcdef01234567",
+        "note": "nine"
+      },
+      "salt": "0x36086842ac52aa83745f5a09c8d3e0dba0cd43c17a6a339f4ffd7c43ca489686",
+      "payload": "{\"created_at\":\"2026-02-09T03:04:05.123456Z\",\"experiment_id\":\"r1-rlvr-taskb-002\",\"git_commit\":\"0123456789abcdef0123456789abcdef01234567\",\"kind\":\"preregistration\",\"note\":\"nine\",\"protocol_hash\":\"353b0f344078eb2feee38f35abd9c66c8c89e9c02d7db9f2c5093b3be9560eba\",\"record_id\":\"00000000-0000-0000-0000-000000030009\",\"seq\":9,\"stream\":2,\"testset_hash\":\"dac55e017ef6204f9819c6dfb3d38e8820b1a5f7969903a134e59fe18b33f51e\",\"v\":1}",
+      "leaf_hash": "0x52096a6b1f77d41f624249cf5a1bf4dc65bc6b20a77a28bcd5da9a54378022ea",
+      "chain_hash": "0xd620a52eb51f36ed57856342d04da3b7f4d321da28d1112eacf3ccd44db91016"
+    },
+    {
+      "record": {
+        "seq": 10,
+        "record_id": "00000000-0000-0000-0000-000000030010",
+        "created_at": "2026-02-10T03:04:05.123456Z",
+        "experiment_id": "r1-rlvr-taskb-002",
+        "kind": "amendment",
+        "protocol_hash": "73670ab8b604f1eb6fa034d26013dcb2db75ddbe5c0f11dec150a640084ba6ce",
+        "testset_hash": null,
+        "git_commit": "v0.13.0-rlvr",
+        "note": "ten"
+      },
+      "salt": "0xf5dc57da64ed29533827107e84f40c0bfa93ee1ee04fed97c4fb501662a78498",
+      "payload": "{\"created_at\":\"2026-02-10T03:04:05.123456Z\",\"experiment_id\":\"r1-rlvr-taskb-002\",\"git_commit\":\"v0.13.0-rlvr\",\"kind\":\"amendment\",\"note\":\"ten\",\"protocol_hash\":\"73670ab8b604f1eb6fa034d26013dcb2db75ddbe5c0f11dec150a640084ba6ce\",\"record_id\":\"00000000-0000-0000-0000-000000030010\",\"seq\":10,\"stream\":2,\"testset_hash\":null,\"v\":1}",
+      "leaf_hash": "0xbc818340d514ceb451beffb15a31e7eb5de4f9c15bdd63403a93b86bcc5aba3d",
+      "chain_hash": "0x0014a070c6c027b49f1ed465a53fba86b0413500f8ffa9439bae4d4a7ba4bcd0"
+    },
+    {
+      "record": {
+        "seq": 11,
+        "record_id": "00000000-0000-0000-0000-000000030011",
+        "created_at": "2026-02-11T03:04:05.123456Z",
+        "experiment_id": "r1-rlvr-taskb-002",
+        "kind": "result",
+        "protocol_hash": "7e2fc621e7992bdcdb40e923482590066047b000506a82b17f0ccc8c46a91c3f",
+        "testset_hash": "dac55e017ef6204f9819c6dfb3d38e8820b1a5f7969903a134e59fe18b33f51e",
+        "git_commit": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "note": "eleven"
+      },
+      "salt": "0x54aaeec41041ddf3f5de56a7fa19c68eace68f0a803500549707e9ebf436740a",
+      "payload": "{\"created_at\":\"2026-02-11T03:04:05.123456Z\",\"experiment_id\":\"r1-rlvr-taskb-002\",\"git_commit\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"kind\":\"result\",\"note\":\"eleven\",\"protocol_hash\":\"7e2fc621e7992bdcdb40e923482590066047b000506a82b17f0ccc8c46a91c3f\",\"record_id\":\"00000000-0000-0000-0000-000000030011\",\"seq\":11,\"stream\":2,\"testset_hash\":\"dac55e017ef6204f9819c6dfb3d38e8820b1a5f7969903a134e59fe18b33f51e\",\"v\":1}",
+      "leaf_hash": "0x0b04ef66bc600171143e2da28b04d16f64543b1a1092cbf2dbc8619d556d7b8d",
+      "chain_hash": "0x694b02221fd5a8474d6e553bbd32d69c16c76c15e685003aab3bec2200cafc43"
+    }
+  ],
+  "batches": [
+    {
+      "from_seq": 1,
+      "to_seq": 1,
+      "merkle_root": "0xe057497ed0cd8a57760578bb2192141f02a4ea1ad2978a5c55f50d279558cc84",
+      "head_hash": "0x601d099a307b9dd1b759cfb6f36859104936d7d4666c76c9154f52f5a60f2586",
+      "proofs": [
+        {
+          "index": 0,
+          "proof": [],
+          "sibling_on_left": 0
+        }
+      ]
+    },
+    {
+      "from_seq": 2,
+      "to_seq": 3,
+      "merkle_root": "0x6b4c0dff00c89b5b6119af753e518bb4815643baae41c4ec2748e47cc6d08e99",
+      "head_hash": "0x658fa922039acdcc8a63e7ebc302918f2353b2091e94ed02c223e9db45bdbc4c",
+      "proofs": [
+        {
+          "index": 0,
+          "proof": [
+            "0x5c54bcc7dc8dbbb8f12f7460247f796fb1cb7635cf2d1dad321744b4ca3403a3"
+          ],
+          "sibling_on_left": 0
+        },
+        {
+          "index": 1,
+          "proof": [
+            "0x4cbd62f5fe97427f8e3bfc51843c522c8c399f97a1722b66cec6519711be1add"
+          ],
+          "sibling_on_left": 1
+        }
+      ]
+    },
+    {
+      "from_seq": 4,
+      "to_seq": 6,
+      "merkle_root": "0xe3d06d5b9bbee1f60e0e8d3b0c8cb074927f857b49824861a858d90d657c589a",
+      "head_hash": "0x4143724b19384f3200f3c51575c7044225f90fb2989598335e8785b69019e64a",
+      "proofs": [
+        {
+          "index": 0,
+          "proof": [
+            "0xee4fe80ab628de24e7837dd7bdc03649125d295aa777f788fde74e0ffca83eb2",
+            "0xb261ba2ca91f8acc096af8dff745573d3aa833a1af61ceec9c967303d1ddb80e"
+          ],
+          "sibling_on_left": 0
+        },
+        {
+          "index": 1,
+          "proof": [
+            "0xc1c867c73eefd8b192f92b64620089ea1be05bc52041ee256ae5b8d2822df7f6",
+            "0xb261ba2ca91f8acc096af8dff745573d3aa833a1af61ceec9c967303d1ddb80e"
+          ],
+          "sibling_on_left": 1
+        },
+        {
+          "index": 2,
+          "proof": [
+            "0x50081948a7eef2a2588702136e25b7aaf97646a9671da4ea5d60091968e35dcc"
+          ],
+          "sibling_on_left": 1
+        }
+      ]
+    },
+    {
+      "from_seq": 7,
+      "to_seq": 11,
+      "merkle_root": "0xa5f026fa6db2401be826ff8ece6a6a842a97c0d41a34843fb5579629fdd77fc5",
+      "head_hash": "0x694b02221fd5a8474d6e553bbd32d69c16c76c15e685003aab3bec2200cafc43",
+      "proofs": [
+        {
+          "index": 0,
+          "proof": [
+            "0x4f42099007c4170af43e18e47a9589b55f4b4b5072001e498187315e61a30c1a",
+            "0xcb410b0e60b592d604ae0fd391c191026f186c2e9c98036f6d1208db241c4d03",
+            "0x0b04ef66bc600171143e2da28b04d16f64543b1a1092cbf2dbc8619d556d7b8d"
+          ],
+          "sibling_on_left": 0
+        },
+        {
+          "index": 1,
+          "proof": [
+            "0xce3562dea12aae6385808c1cd77d790c10be9a12e2fbdab6f191ebb458d06d65",
+            "0xcb410b0e60b592d604ae0fd391c191026f186c2e9c98036f6d1208db241c4d03",
+            "0x0b04ef66bc600171143e2da28b04d16f64543b1a1092cbf2dbc8619d556d7b8d"
+          ],
+          "sibling_on_left": 1
+        },
+        {
+          "index": 2,
+          "proof": [
+            "0xbc818340d514ceb451beffb15a31e7eb5de4f9c15bdd63403a93b86bcc5aba3d",
+            "0x27162d145dbabcd23348067705381af18e432d14e52806628c4303656818a53b",
+            "0x0b04ef66bc600171143e2da28b04d16f64543b1a1092cbf2dbc8619d556d7b8d"
+          ],
+          "sibling_on_left": 2
+        },
+        {
+          "index": 3,
+          "proof": [
+            "0x52096a6b1f77d41f624249cf5a1bf4dc65bc6b20a77a28bcd5da9a54378022ea",
+            "0x27162d145dbabcd23348067705381af18e432d14e52806628c4303656818a53b",
+            "0x0b04ef66bc600171143e2da28b04d16f64543b1a1092cbf2dbc8619d556d7b8d"
+          ],
+          "sibling_on_left": 3
+        },
+        {
+          "index": 4,
+          "proof": [
+            "0xee3dc266cb7dead5b6e17b6b3a9b66241a263a3fa23119de6326cd67bb0532cc"
+          ],
+          "sibling_on_left": 1
+        }
+      ]
+    }
+  ]
+}
