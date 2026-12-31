@@ -1,0 +1,211 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: zenith
+    folder: zeNitH
+    interval: 1m
+    rules:
+      - uid: zenith-forecast-daily-missed
+        title: ForecastDailyMissed
+        condition: B
+        for: 15m
+        noDataState: OK
+        execErrState: KeepLast
+        labels:
+          severity: critical
+        annotations:
+          summary: No successful daily forecast run for more than 26 hours
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: zenith-prom
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "(time() - zenith_forecast_run_last_success_timestamp_seconds > 93600) * 0 + 1"
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+      - uid: zenith-chronos-fallback
+        title: ChronosFallbackTriggered
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: KeepLast
+        labels:
+          severity: warning
+        annotations:
+          summary: The foundation model fell back to a classical model in the last 24 hours
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: zenith-prom
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "(increase(zenith_forecast_chronos_fallback_total[24h]) > 0) * 0 + 1"
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+      - uid: zenith-stream1-anchor-lag
+        title: Stream1AnchorLagBeforeCutoff
+        condition: B
+        for: 10m
+        noDataState: OK
+        execErrState: KeepLast
+        labels:
+          severity: critical
+        annotations:
+          summary: A forecast record has been unanchored for more than 18 hours
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: zenith-prom
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "(zenith_anchor_unanchored_records{stream=\"1\"} > 0 and zenith_anchor_lag_seconds{stream=\"1\"} > 64800) * 0 + 1"
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+      - uid: zenith-anchor-batch-failed
+        title: AnchorBatchFailed
+        condition: B
+        for: 5m
+        noDataState: OK
+        execErrState: KeepLast
+        labels:
+          severity: critical
+        annotations:
+          summary: A new anchor batch failed in the last 24 hours
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: zenith-prom
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "(zenith_anchor_batches_total{status=\"FAILED\"} > min_over_time(zenith_anchor_batches_total{status=\"FAILED\"}[24h])) * 0 + 1"
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+      - uid: zenith-service-down
+        title: ServiceDownOrCollectorFailing
+        condition: B
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: A metrics target is down or the anchor collector cannot read the database
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: zenith-prom
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "(up{job=~\"ml-worker|ml-forecast|metrics-anchor\"} == 0 or zenith_anchor_collector_up == 0) * 0 + 1"
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+      - uid: zenith-forecast-assets-failing
+        title: ForecastAssetsFailing
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: KeepLast
+        labels:
+          severity: warning
+        annotations:
+          summary: More than two assets failed in the last daily forecast run
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: zenith-prom
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: "(zenith_forecast_assets_processed{outcome=\"failed\"} > 2) * 0 + 1"
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
