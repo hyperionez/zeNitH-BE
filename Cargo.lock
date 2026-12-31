@@ -3184,6 +3184,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ledger-experiment"
+version = "0.1.0"
+dependencies = [
+ "adapter-hyperevm",
+ "adapter-postgres",
+ "ledger-app",
+ "ledger-hash",
+ "secrecy",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "ledger-hash"
 version = "0.1.0"
 dependencies = [
@@ -3272,6 +3285,20 @@ dependencies = [
  "tokio",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "ledger-rlvr-oracle"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "ledger-app",
+ "ledger-core",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

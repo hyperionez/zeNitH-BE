@@ -18,6 +18,8 @@ members = [
     "bins/ledger-restore",
     "bins/ledger-price-purge",
     "bins/ledger-mcp",
+    "bins/ledger-experiment",
+    "bins/ledger-rlvr-oracle",
 ]
 
 [workspace.package]
