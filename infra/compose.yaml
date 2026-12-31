@@ -19,6 +19,94 @@ services:
       timeout: 5s
       retries: 5
 
+  metrics-anchor:
+    image: ghcr.io/hyperionez/zenith-ml:${ML_TAG:-}
+    profiles: ["observability"]
+    container_name: ledger-metrics-anchor
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ -z "$$PGPASSWORD" ]; then
+          echo "METRICS_POSTGRES_PASSWORD is empty: set it in infra/.env" >&2
+          exit 1
+        fi
+        exec /app/.venv/bin/ml-worker-metrics
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB:?}
+      PGUSER: ${METRICS_POSTGRES_USER:-ledger_metrics}
+      PGPASSWORD: ${METRICS_POSTGRES_PASSWORD:-}
+      ML_METRICS_PORT: "9102"
+      ML_METRICS_HOST: "0.0.0.0"
+    mem_limit: 96m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      disable: true
+    depends_on:
+      db:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v3.13.7@sha256:51c6c8c4b7866c76507995b1a16559e32ea8e96a75f77aba60d681ff40a973b9
+    profiles: ["observability"]
+    container_name: ledger-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=14d
+      - --storage.tsdb.retention.size=512MB
+      - --storage.tsdb.wal-compression
+      - --query.max-concurrency=4
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - prometheus-data:/prometheus
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    mem_limit: 384m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  grafana:
+    image: grafana/grafana:12.4.18@sha256:89a5cff883122647a8e6bedd628d747264cc657c0bdedc04e9e281388bff8dcc
+    profiles: ["observability"]
+    container_name: ledger-grafana
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ -z "$$GF_SECURITY_ADMIN_PASSWORD" ]; then
+          echo "GRAFANA_ADMIN_PASSWORD is empty: set it in infra/.env" >&2
+          exit 1
+        fi
+        if [ -z "$$DISCORD_WEBHOOK_URL" ]; then
+          echo "DISCORD_WEBHOOK_URL is empty: set it in infra/.env" >&2
+          exit 1
+        fi
+        exec /run.sh
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/etc/grafana/dashboards:ro
+    mem_limit: 256m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
   ml-worker:
     image: ghcr.io/hyperionez/zenith-ml:${ML_TAG:-}
     profiles: ["ml"]
@@ -60,6 +148,8 @@ services:
       ML_CHRONOS_ENABLED: ${ML_CHRONOS_ENABLED:-true}
       ML_CHRONOS_OFFLINE: ${ML_CHRONOS_OFFLINE:-false}
       ML_CHRONOS_THREADS: ${ML_CHRONOS_THREADS:-4}
+      ML_METRICS_PORT: "9101"
+      ML_METRICS_HOST: "0.0.0.0"
     volumes:
       - ml-models:/models
     mem_limit: 2g
@@ -75,3 +165,5 @@ services:
 volumes:
   ledger-pgdata:
   ml-models:
+  prometheus-data:
+  grafana-data:
