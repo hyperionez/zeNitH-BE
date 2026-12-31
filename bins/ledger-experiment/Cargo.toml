@@ -1,0 +1,19 @@
+[package]
+name = "ledger-experiment"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+adapter-hyperevm = { path = "../../crates/adapter-hyperevm" }
+adapter-postgres.workspace = true
+ledger-app.workspace = true
+ledger-hash = { path = "../../crates/ledger-hash" }
+secrecy.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
