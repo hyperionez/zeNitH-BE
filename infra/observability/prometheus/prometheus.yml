@@ -1,0 +1,17 @@
+global:
+  scrape_interval: 30s
+  evaluation_interval: 60s
+
+scrape_configs:
+  - job_name: ml-worker
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["ml-worker:8765"]
+  - job_name: ml-forecast
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["ml-forecast:9101"]
+  - job_name: metrics-anchor
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["metrics-anchor:9102"]
